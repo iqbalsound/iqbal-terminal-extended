@@ -110,8 +110,7 @@
         "gnome-keyring | kwalletmanager"
       ],
       "fpm": [
-        "--license=MIT",
-        "build/linux/pk.edu.hamdard.iqbal.terminal.metainfo.xml=/usr/share/metainfo/pk.edu.hamdard.iqbal.terminal.extended.metainfo.xml"
+        "--license=MIT"
       ]
     },
     "rpm": {
@@ -128,8 +127,7 @@
         "libsecret"
       ],
       "fpm": [
-        "--license=MIT",
-        "build/linux/pk.edu.hamdard.iqbal.terminal.metainfo.xml=/usr/share/metainfo/pk.edu.hamdard.iqbal.terminal.extended.metainfo.xml"
+        "--license=MIT"
       ]
     },
     "win": {
@@ -169,8 +167,7 @@
         "xdg-utils"
       ],
       "fpm": [
-        "--license=MIT",
-        "build/linux/pk.edu.hamdard.iqbal.terminal.metainfo.xml=/usr/share/metainfo/pk.edu.hamdard.iqbal.terminal.extended.metainfo.xml"
+        "--license=MIT"
       ]
     },
     "appImage": {
