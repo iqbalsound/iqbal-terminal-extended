@@ -11,6 +11,8 @@
   "scripts": {
     "postinstall": "node scripts/vendor.js",
     "start": "electron .",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder",
     "dist:linux": "electron-builder --linux deb rpm",
     "dist:win": "electron-builder --win nsis",
     "dist:all": "electron-builder --linux deb rpm pacman AppImage --win nsis",
@@ -37,16 +39,23 @@
   },
   "devDependencies": {
     "electron": "^45.3.1",
-    "electron-builder": "^26.0.0"
+    "electron-builder": "^26.18.0"
   },
   "build": {
-    "appId": "pk.edu.hamdard.iqbal.terminal.extended",
-    "productName": "Iqbal Terminal Extended",
+    "appId": "com.iqbal.terminal",
+    "productName": "Iqbal Terminal",
     "copyright": "Copyright © 2026 Iqbal Uddin Khan",
     "directories": {
       "output": "dist",
       "buildResources": "build"
     },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "iqbalsound",
+        "repo": "iqbal-terminal-extended"
+      }
+    ],
     "files": [
       "main.js",
       "preload.js",
