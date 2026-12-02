@@ -1,4 +1,4 @@
-# Builds the Windows installer (Iqbal-Terminal-Setup-<version>.exe) and attaches it to the GitHub Release.
+# Builds the Windows installer (Iqbal-Terminal-Extended-Setup-<version>.exe) and attaches it to the GitHub Release.
 # Trigger: push a tag such as v2.0.0 (over SSH), or run it by hand from the Actions tab.
 name: Release Windows EXE
 on:

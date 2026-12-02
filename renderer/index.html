@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'">
-  <title>Iqbal Terminal</title>
+  <title>Iqbal Terminal Extended</title>
   <link rel="stylesheet" href="vendor/xterm.css">
   <link rel="stylesheet" href="vendor/fonts.css">
   <link rel="stylesheet" href="styles.css">
@@ -14,12 +14,17 @@
       <div class="side-head">
         <span class="side-title">Sessions</span>
         <button id="btnNewSession" class="icon-btn" title="New session (Ctrl+Shift+N)">＋</button>
-        <button id="btnImportExport" class="icon-btn" title="Import / export sessions">⇅</button>
+        <button id="btnImportExport" class="icon-btn" title="Import / export sessions & .iuk profiles">⇅</button>
       </div>
-      <input id="sessionFilter" type="search" placeholder="Search sessions…" spellcheck="false">
+      <div class="profile-bar">
+        <span id="profileDot" class="profile-dot"></span>
+        <select id="profileSelect" title="Switch active User Profile"></select>
+        <button id="btnProfiles" class="icon-btn" title="Manage Profiles & .iuk Backup / Restore">👤</button>
+      </div>
+      <input id="sessionFilter" type="search" placeholder="Search SSH, Telnet, COM…" spellcheck="false">
       <div id="sessionList" class="session-list"></div>
       <div class="side-foot">
-        <input id="quickConnect" type="text" placeholder="Quick connect: user@host[:port]" spellcheck="false">
+        <input id="quickConnect" type="text" placeholder="Quick: user@host[:22] or telnet://host" spellcheck="false">
       </div>
     </aside>
     <div id="splitter" title="Drag to resize"></div>
@@ -27,8 +32,10 @@
       <div id="topbar">
         <button id="btnSidebar" class="icon-btn" title="Show / hide sessions">☰</button>
         <div id="tabs" role="tablist"></div>
-        <button id="btnNewTab" class="icon-btn" title="New session">＋</button>
+        <button id="btnNewTab" class="icon-btn" title="New session (SSH / Telnet / COM)">＋</button>
         <div class="spacer"></div>
+        <button id="btnIuk" class="icon-btn" title="Export / Import Encrypted Profile (.iuk)">.iuk</button>
+        <button id="btnHistory" class="icon-btn" title="Command history (Ctrl+Shift+H)">History</button>
         <button id="btnFiles" class="icon-btn" title="Show / hide the remote file manager (Ctrl+Shift+D)">Files</button>
         <button id="btnPip" class="icon-btn" title="Pop the current session out as a floating PiP window (Ctrl+Shift+P)">PiP</button>
         <button id="btnEditor" class="icon-btn" title="New text document (Ctrl+Shift+E)">Editor</button>
@@ -49,21 +56,20 @@
         <div id="welcome">
           <div class="welcome-card">
             <div class="logo">&gt;_</div>
-            <h1>Iqbal Terminal</h1>
-            <p>Multi-session SSH client with PEM and PPK keys.</p>
+            <h1>Iqbal Terminal Extended</h1>
+            <p>Multi-protocol SSH, Telnet &amp; COM/Serial client with encrypted <code>.iuk</code> user profiles.</p>
             <div class="welcome-actions">
               <button id="welcomeNew" class="btn primary">New session</button>
+              <button id="welcomeIuk" class="btn">Export / Import .iuk</button>
               <button id="welcomeEditor" class="btn">New document</button>
               <button id="welcomeSettings" class="btn">Settings</button>
             </div>
             <ul class="tips">
-              <li><kbd>Ctrl</kbd>+<kbd>C</kbd> copies the selection (or sends interrupt when nothing is selected)</li>
-              <li><kbd>Ctrl</kbd>+<kbd>V</kbd> pastes &nbsp;·&nbsp; <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> finds</li>
-              <li><kbd>Ctrl</kbd>+<kbd>=</kbd> / <kbd>Ctrl</kbd>+<kbd>-</kbd> change font size &nbsp;·&nbsp; <kbd>Ctrl</kbd>+wheel too</li>
-              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> opens the file manager: browse, upload and download files and folders</li>
-              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> pops a session out as a floating PiP window (stays on top)</li>
-              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> opens the rich text editor</li>
-              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> closes a tab &nbsp;·&nbsp; <kbd>Ctrl</kbd>+<kbd>PgUp</kbd>/<kbd>PgDn</kbd> switch tabs</li>
+              <li><strong>Protocols:</strong> SSH (PEM / OpenSSH / PPK keys + SFTP), Telnet (RFC 854 / NAWS), and COM / Serial</li>
+              <li><strong>User Profiles &amp; <code>.iuk</code>:</strong> Portable AES-256-GCM encrypted backup with SHA-256 &amp; MD5 verification</li>
+              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> searches command history &nbsp;·&nbsp; <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> opens SFTP file manager</li>
+              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> pops any session out as a floating PiP window &nbsp;·&nbsp; <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> opens Editor</li>
+              <li><kbd>Ctrl</kbd>+<kbd>C</kbd> copies selection (or sends interrupt) &nbsp;·&nbsp; <kbd>Ctrl</kbd>+<kbd>V</kbd> pastes &nbsp;·&nbsp; <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> finds</li>
             </ul>
           </div>
         </div>

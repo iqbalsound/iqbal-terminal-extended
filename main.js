@@ -5,15 +5,20 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { Client } = require('ssh2');
 const { loadPrivateKey, KeyError } = require('./lib/keys');
+const { TelnetSession } = require('./lib/telnet');
+const { SerialSession } = require('./lib/serial');
+const { ProfileManager } = require('./lib/profiles');
+const { exportProfileToIuk, importProfileFromIuk } = require('./lib/iuk');
 
-app.setName('Iqbal Terminal');
-const APP_TITLE = 'Iqbal Terminal';
+app.setName('Iqbal Terminal Extended');
+const APP_TITLE = 'Iqbal Terminal Extended';
 const ICON = path.join(__dirname, 'assets', 'icon.png');
 
 let win = null;
 let tray = null;
 let quitting = false;
-const conns = new Map();       // tab id -> { client, stream, ready, ... }
+let profileManager = null;
+const conns = new Map();       // tab id -> { protocol, client, stream, ready, fp, ... }
 const pipWins = new Map();     // tab id -> floating (PiP) BrowserWindow
 const pipInit = new Map();     // tab id -> data used to seed a PiP terminal
 const pkg = require('./package.json');
@@ -40,7 +45,6 @@ const DEFAULT_SETTINGS = {
 };
 const getSettings = () => ({ ...DEFAULT_SETTINGS, ...readJson('settings.json', {}) });
 
-// Passwords / passphrases are only stored when the OS can encrypt them (DPAPI, Keychain, libsecret, KWallet).
 function secretsAvailable() {
   try {
     if (!safeStorage.isEncryptionAvailable()) return false;
@@ -54,31 +58,61 @@ const decrypt = (s) => { try { return safeStorage.decryptString(Buffer.from(s, '
 
 const str = (v, max = 512) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 function sanitizeSession(s) {
+  const protocol = ['ssh', 'telnet', 'com'].includes(s.protocol) ? s.protocol : 'ssh';
+  const defaultPort = protocol === 'telnet' ? 23 : 22;
   const port = parseInt(s.port, 10);
   const out = {
     id: str(s.id, 64) || crypto.randomUUID(),
-    name: str(s.name, 120), group: str(s.group, 80),
-    host: str(s.host, 255), port: port >= 1 && port <= 65535 ? port : 22,
+    protocol,
+    name: str(s.name, 120),
+    group: str(s.group, 80),
+    host: str(s.host, 255),
+    port: port >= 1 && port <= 65535 ? port : defaultPort,
     username: str(s.username, 128),
     auth: ['password', 'key', 'agent'].includes(s.auth) ? s.auth : 'password',
-    keyPath: str(s.keyPath, 1024), startupCommand: str(s.startupCommand, 1024)
+    keyPath: str(s.keyPath, 1024),
+    startupCommand: str(s.startupCommand, 1024),
+    // Telnet fields
+    termType: str(s.termType, 64) || 'xterm-256color',
+    // COM / Serial fields
+    serialPath: str(s.serialPath, 256),
+    baudRate: parseInt(s.baudRate, 10) || 115200,
+    dataBits: parseInt(s.dataBits, 10) === 7 ? 7 : 8,
+    parity: ['none', 'even', 'odd', 'mark', 'space'].includes(s.parity) ? s.parity : 'none',
+    stopBits: parseInt(s.stopBits, 10) === 2 ? 2 : 1,
+    flowControl: ['none', 'rtscts', 'xonxoff'].includes(s.flowControl) ? s.flowControl : 'none',
+    lineEnding: ['crlf', 'cr', 'lf'].includes(s.lineEnding) ? s.lineEnding : 'crlf',
+    localEcho: Boolean(s.localEcho)
   };
-  if (!out.name) out.name = out.username ? `${out.username}@${out.host}` : out.host;
+  if (!out.name) {
+    if (protocol === 'com') out.name = `${out.serialPath || 'COM'} (${out.baudRate})`;
+    else if (protocol === 'telnet') out.name = `Telnet ${out.host}${out.port !== 23 ? ':' + out.port : ''}`;
+    else out.name = out.username ? `${out.username}@${out.host}` : out.host;
+  }
   return out;
 }
 const publicSession = (s) => {
   const { pw, pp, ...rest } = s;
-  return { ...rest, hasPassword: !!pw, hasPassphrase: !!pp };
+  return { ...rest, protocol: rest.protocol || 'ssh', hasPassword: !!pw, hasPassphrase: !!pp };
 };
+
+function resolvePortableKeyPath(rawKeyPath) {
+  if (!rawKeyPath) return rawKeyPath;
+  if (fs.existsSync(rawKeyPath)) return rawKeyPath;
+  if (profileManager) {
+    const candidate = path.join(profileManager.getKeysDir(profileManager.getActiveProfileId()), path.basename(rawKeyPath));
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return rawKeyPath;
+}
 
 // ------------------------------------------------------------------ window & tray
 function send(channel, ...args) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, ...args);
 }
-// Output of a session goes to its PiP window while one is open, otherwise to the main window.
 function sendConn(id, channel, ...args) {
   const init = pipInit.get(id);
-  if (init && init.waiting) { init.pending.push([channel, args]); return; }   // PiP page still loading
+  if (init && init.waiting) { init.pending.push([channel, args]); return; }
   const pip = pipWins.get(id);
   const target = pip && !pip.isDestroyed() ? pip : win;
   if (target && !target.isDestroyed()) target.webContents.send(channel, ...args);
@@ -93,8 +127,8 @@ function confirmQuit() {
   if (conns.size === 0) return true;
   const r = dialog.showMessageBoxSync(win && win.isVisible() ? win : undefined, {
     type: 'warning', buttons: ['Quit and disconnect', 'Cancel'], defaultId: 1, cancelId: 1,
-    title: 'Quit Iqbal Terminal',
-    message: `${conns.size} SSH session${conns.size > 1 ? 's are' : ' is'} still open.`,
+    title: `Quit ${APP_TITLE}`,
+    message: `${conns.size} session${conns.size > 1 ? 's are' : ' is'} still open.`,
     detail: 'Quitting will disconnect all of them.'
   });
   return r === 0;
@@ -124,7 +158,7 @@ function createTray() {
     tray.on('click', () => (win.isVisible() && win.isFocused() ? win.hide() : showWindow()));
     tray.on('double-click', showWindow);
     updateTray();
-  } catch (e) { tray = null; }
+  } catch (_) { tray = null; }
 }
 
 function createWindow() {
@@ -134,8 +168,8 @@ function createWindow() {
   const fits = saved.width && saved.height && saved.x !== undefined &&
     saved.x < area.x + area.width - 100 && saved.y < area.y + area.height - 100 && saved.x + saved.width > area.x + 100 && saved.y + saved.height > area.y + 50;
   win = new BrowserWindow({
-    width: saved.width || 1200, height: saved.height || 760, ...(fits ? { x: saved.x, y: saved.y } : {}),
-    minWidth: 620, minHeight: 380, show: false, title: APP_TITLE, icon: ICON, resizable: true,
+    width: saved.width || 1240, height: saved.height || 780, ...(fits ? { x: saved.x, y: saved.y } : {}),
+    minWidth: 640, minHeight: 400, show: false, title: APP_TITLE, icon: ICON, resizable: true,
     backgroundColor: settings.uiTheme === 'light' ? '#ffffff' : settings.uiTheme === 'matrix' ? '#000000' : '#0d1117',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false }
   });
@@ -150,7 +184,7 @@ function createWindow() {
     timer = setTimeout(() => {
       if (!win || win.isDestroyed() || win.isMinimized() || win.isFullScreen()) return;
       const maximized = win.isMaximized();
-      const b = maximized ? (readJson('window.json', {})) : win.getBounds();
+      const b = maximized ? readJson('window.json', {}) : win.getBounds();
       writeJson('window.json', { ...b, maximized });
     }, 400);
   };
@@ -165,7 +199,6 @@ function createWindow() {
   });
   win.on('closed', () => { win = null; });
 
-  // Never navigate away from the app; open web links in the default browser.
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
@@ -173,14 +206,14 @@ function createWindow() {
   });
 }
 
-// ------------------------------------------------------------------ SSH
+// ------------------------------------------------------------------ Unified Connections (SSH / Telnet / COM)
 const friendlyError = (err) => {
   const m = err && err.message ? err.message : String(err);
   if (err && err.code === 'ENOTFOUND') return 'Host not found (check the host name)';
-  if (err && err.code === 'ECONNREFUSED') return 'Connection refused (is SSH running on that port?)';
+  if (err && err.code === 'ECONNREFUSED') return 'Connection refused (is the service running on that port?)';
   if (err && (err.code === 'ETIMEDOUT' || /timed out/i.test(m))) return 'Connection timed out';
   if (err && err.code === 'EHOSTUNREACH') return 'Host unreachable';
-  if (err && err.code === 'ECONNRESET') return 'Connection reset by the server';
+  if (err && err.code === 'ECONNRESET') return 'Connection reset by the remote host';
   if (/All configured authentication methods failed/i.test(m)) return 'Authentication failed';
   return m;
 };
@@ -214,7 +247,7 @@ async function verifyHost(host, port, fp) {
 function agentPath() {
   if (process.platform === 'win32') {
     const pipe = '\\\\.\\pipe\\openssh-ssh-agent';
-    try { if (fs.existsSync(pipe)) return pipe; } catch (_) { /* ignore */ }
+    try { if (fs.existsSync(pipe)) return pipe; } catch (_) {}
     return 'pageant';
   }
   return process.env.SSH_AUTH_SOCK || null;
@@ -224,8 +257,11 @@ function dropConn(id, reason) {
   const c = conns.get(id);
   if (!c) return;
   conns.delete(id);
-  sftpApi.cancelFor(id);
-  try { c.client.end(); } catch (_) { /* ignore */ }
+  if (c.protocol === 'ssh') sftpApi.cancelFor(id);
+  try {
+    if (c.protocol === 'ssh' && c.client) c.client.end();
+    else if (c.transport) c.transport.end();
+  } catch (_) {}
   if (c.ready) sendConn(id, 'ssh:closed', { id, reason: reason || '' });
   updateTray();
 }
@@ -234,22 +270,81 @@ ipcMain.handle('ssh:connect', async (_e, req) => {
   const { id, sessionId, params = {}, secrets = {}, remember = false, cols = 80, rows = 24 } = req || {};
   if (!id) return { ok: false, message: 'Missing tab id' };
   const p = sanitizeSession(params);
+  if (conns.has(id)) dropConn(id);
+
+  // ---- Telnet protocol ----
+  if (p.protocol === 'telnet') {
+    if (!p.host) return { ok: false, message: 'Host is required' };
+    const telnet = new TelnetSession({ host: p.host, port: p.port, cols, rows, termType: p.termType });
+    const conn = { protocol: 'telnet', transport: telnet, ready: false, fp: '' };
+    conns.set(id, conn);
+    updateTray();
+
+    telnet.on('data', (d) => sendConn(id, 'ssh:data', id, d));
+    telnet.on('close', () => dropConn(id, 'Telnet connection closed'));
+    telnet.on('error', (err) => dropConn(id, friendlyError(err)));
+
+    try {
+      await telnet.connect();
+      conn.ready = true;
+      if (p.startupCommand) telnet.write(p.startupCommand + '\r\n');
+      return { ok: true, protocol: 'telnet' };
+    } catch (err) {
+      if (conns.get(id) === conn) { conns.delete(id); updateTray(); }
+      return { ok: false, message: friendlyError(err) };
+    }
+  }
+
+  // ---- COM / Serial protocol ----
+  if (p.protocol === 'com') {
+    if (!p.serialPath) return { ok: false, message: 'Select a COM / Serial port' };
+    const serial = new SerialSession({
+      path: p.serialPath,
+      baudRate: p.baudRate,
+      dataBits: p.dataBits,
+      parity: p.parity,
+      stopBits: p.stopBits,
+      flowControl: p.flowControl,
+      lineEnding: p.lineEnding,
+      localEcho: p.localEcho
+    });
+    const conn = { protocol: 'com', transport: serial, ready: false, fp: '' };
+    conns.set(id, conn);
+    updateTray();
+
+    serial.on('data', (d) => sendConn(id, 'ssh:data', id, d));
+    serial.on('close', () => dropConn(id, 'Serial port closed'));
+    serial.on('error', (err) => dropConn(id, friendlyError(err)));
+
+    try {
+      await serial.connect();
+      conn.ready = true;
+      if (p.startupCommand) serial.write(p.startupCommand + '\r');
+      return { ok: true, protocol: 'com' };
+    } catch (err) {
+      if (conns.get(id) === conn) { conns.delete(id); updateTray(); }
+      return { ok: false, message: friendlyError(err) };
+    }
+  }
+
+  // ---- SSH protocol (existing behavior) ----
   if (!p.host) return { ok: false, message: 'Host is required' };
   if (!p.username) return { ok: false, message: 'User name is required' };
 
-  const stored = sessionId ? (readJson('sessions.json', []).find((s) => s.id === sessionId) || {}) : {};
+  const activeId = profileManager.getActiveProfileId();
+  const stored = sessionId ? (profileManager.getSessions(activeId).find((s) => s.id === sessionId) || {}) : {};
   const password = secrets.password != null ? secrets.password : (stored.pw ? decrypt(stored.pw) : undefined);
   const passphrase = secrets.passphrase != null ? secrets.passphrase : (stored.pp ? decrypt(stored.pp) : undefined);
   const settings = getSettings();
 
-  if (conns.has(id)) dropConn(id);
   const cfg = {
     host: p.host, port: p.port, username: p.username, readyTimeout: 20000, tryKeyboard: true, hostHash: 'sha256',
     keepaliveInterval: Math.max(0, settings.keepAlive | 0) * 1000, keepaliveCountMax: 4
   };
   if (p.auth === 'key') {
-    if (!p.keyPath) return { ok: false, message: 'Choose a private key file (PEM, OpenSSH or PPK)' };
-    try { Object.assign(cfg, await loadPrivateKey(p.keyPath, passphrase)); }
+    const resolvedKey = resolvePortableKeyPath(p.keyPath);
+    if (!resolvedKey) return { ok: false, message: 'Choose a private key file (PEM, OpenSSH or PPK)' };
+    try { Object.assign(cfg, await loadPrivateKey(resolvedKey, passphrase)); }
     catch (e) {
       if (e instanceof KeyError && (e.code === 'PASSPHRASE' || e.code === 'BADPASSPHRASE')) return { ok: false, needs: 'passphrase', message: e.message };
       return { ok: false, message: e.message };
@@ -263,7 +358,7 @@ ipcMain.handle('ssh:connect', async (_e, req) => {
   }
 
   const client = new Client();
-  const conn = { client, stream: null, ready: false, fp: '' };
+  const conn = { protocol: 'ssh', client, stream: null, ready: false, fp: '' };
   conns.set(id, conn);
   updateTray();
 
@@ -291,7 +386,7 @@ ipcMain.handle('ssh:connect', async (_e, req) => {
         stream.on('data', (d) => sendConn(id, 'ssh:data', id, d));
         if (stream.stderr) stream.stderr.on('data', (d) => sendConn(id, 'ssh:data', id, d));
         stream.on('close', () => dropConn(id, 'Session ended by the server'));
-        done({ ok: true, fingerprint: conn.fp });
+        done({ ok: true, protocol: 'ssh', fingerprint: conn.fp });
         if (p.startupCommand) stream.write(p.startupCommand + '\n');
       });
     });
@@ -305,12 +400,12 @@ ipcMain.handle('ssh:connect', async (_e, req) => {
   });
 
   if (result.ok && remember && sessionId && secretsAvailable()) {
-    const list = readJson('sessions.json', []);
+    const list = profileManager.getSessions(activeId);
     const s = list.find((x) => x.id === sessionId);
     if (s) {
       if (secrets.password) s.pw = encrypt(secrets.password);
       if (secrets.passphrase) s.pp = encrypt(secrets.passphrase);
-      writeJson('sessions.json', list);
+      profileManager.saveSessions(activeId, list);
     }
   }
   if (!result.ok) {
@@ -322,11 +417,21 @@ ipcMain.handle('ssh:connect', async (_e, req) => {
 
 ipcMain.on('ssh:write', (_e, id, data) => {
   const c = conns.get(id);
-  if (c && c.stream && !c.stream.destroyed) c.stream.write(data);
+  if (!c) return;
+  if (c.protocol === 'ssh') {
+    if (c.stream && !c.stream.destroyed) c.stream.write(data);
+  } else if (c.transport) {
+    c.transport.write(data);
+  }
 });
 ipcMain.on('ssh:resize', (_e, id, cols, rows) => {
   const c = conns.get(id);
-  if (c && c.stream && !c.stream.destroyed && cols > 0 && rows > 0) c.stream.setWindow(rows, cols, 0, 0);
+  if (!c || cols <= 0 || rows <= 0) return;
+  if (c.protocol === 'ssh') {
+    if (c.stream && !c.stream.destroyed) c.stream.setWindow(rows, cols, 0, 0);
+  } else if (c.transport) {
+    c.transport.resize(cols, rows);
+  }
 });
 ipcMain.on('ssh:disconnect', (_e, id) => {
   const c = conns.get(id);
@@ -342,6 +447,117 @@ ipcMain.on('ssh:kbd-reply', (_e, reqId, answers) => {
   cb(Array.isArray(answers) ? answers.map(String) : []);
 });
 
+// ------------------------------------------------------------------ Serial port IPC
+ipcMain.handle('serial:list', async () => SerialSession.listPorts());
+ipcMain.handle('serial:signals', async (_e, id, signals) => {
+  const c = conns.get(id);
+  if (!c || c.protocol !== 'com' || !c.transport) return { ok: false, message: 'Not an active COM session' };
+  try { await c.transport.setSignals(signals); return { ok: true }; }
+  catch (e) { return { ok: false, message: e.message }; }
+});
+
+// ------------------------------------------------------------------ Profiles, History & .iuk Encrypted Export/Import
+ipcMain.handle('profiles:state', () => ({
+  profiles: profileManager.listProfiles(),
+  activeProfile: profileManager.getActiveProfile()
+}));
+ipcMain.handle('profiles:create', (_e, payload) => {
+  const created = profileManager.createProfile(payload || {});
+  const activeProfile = profileManager.setActiveProfile(created.id);
+  return { ok: true, profiles: profileManager.listProfiles(), activeProfile };
+});
+ipcMain.handle('profiles:switch', (_e, profileId) => {
+  const activeProfile = profileManager.setActiveProfile(profileId);
+  return { ok: true, profiles: profileManager.listProfiles(), activeProfile };
+});
+ipcMain.handle('profiles:rename', (_e, profileId, name) => {
+  profileManager.renameProfile(profileId, name);
+  return { ok: true, profiles: profileManager.listProfiles(), activeProfile: profileManager.getActiveProfile() };
+});
+ipcMain.handle('profiles:remove', (_e, profileId) => {
+  profileManager.deleteProfile(profileId);
+  return { ok: true, profiles: profileManager.listProfiles(), activeProfile: profileManager.getActiveProfile() };
+});
+
+ipcMain.handle('history:list', () => profileManager.getHistory(profileManager.getActiveProfileId()));
+ipcMain.on('history:append', (_e, entry) => {
+  if (profileManager) profileManager.appendHistory(profileManager.getActiveProfileId(), entry);
+});
+ipcMain.handle('history:clear', () => {
+  profileManager.clearHistory(profileManager.getActiveProfileId());
+  return true;
+});
+
+ipcMain.handle('iuk:export', async (_e, { profileId, passphrase, includeSecrets = true } = {}) => {
+  const targetId = profileId || profileManager.getActiveProfileId();
+  const bundle = profileManager.getProfileBundle(targetId);
+  const slug = bundle.meta.name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') || 'profile';
+  const r = await dialog.showSaveDialog(win, {
+    title: 'Export Encrypted User Profile (.iuk)',
+    defaultPath: `${slug}-${new Date().toISOString().slice(0, 10)}.iuk`,
+    filters: [{ name: 'Iqbal User Key Profile (*.iuk)', extensions: ['iuk'] }]
+  });
+  if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+  try {
+    const res = exportProfileToIuk({
+      profileManager,
+      profileId: targetId,
+      passphrase,
+      outputFilePath: r.filePath,
+      includeSecrets,
+      decryptSecret: decrypt
+    });
+    return { ok: true, ...res };
+  } catch (e) {
+    return { ok: false, message: e.message };
+  }
+});
+
+ipcMain.handle('iuk:saveChecksums', async (_e, { iukFilePath, sha256, md5 }) => {
+  const defaultPath = `${iukFilePath}.checksums.txt`;
+  const r = await dialog.showSaveDialog(win, {
+    title: 'Save SHA-256 & MD5 Checksums',
+    defaultPath,
+    filters: [{ name: 'Checksum Text (*.txt)', extensions: ['txt'] }]
+  });
+  if (r.canceled || !r.filePath) return { ok: false };
+  const fileName = path.basename(iukFilePath);
+  const content = [
+    `File:   ${fileName}`,
+    `SHA256: ${sha256}`,
+    `MD5:    ${md5}`,
+    `Date:   ${new Date().toISOString()}`
+  ].join('\n') + '\n';
+  fs.writeFileSync(r.filePath, content, 'utf8');
+  return { ok: true, path: r.filePath };
+});
+
+ipcMain.handle('iuk:import', async (_e, { passphrase, customProfileName } = {}) => {
+  const pick = await dialog.showOpenDialog(win, {
+    title: 'Import Encrypted User Profile (.iuk)',
+    properties: ['openFile'],
+    filters: [{ name: 'Iqbal User Key Profile (*.iuk)', extensions: ['iuk'] }]
+  });
+  if (pick.canceled || !pick.filePaths[0]) return { ok: false, canceled: true };
+  try {
+    const res = importProfileFromIuk({
+      profileManager,
+      iukFilePath: pick.filePaths[0],
+      passphrase,
+      customProfileName,
+      encryptSecret: secretsAvailable() ? encrypt : null
+    });
+    return {
+      ok: true,
+      ...res,
+      profiles: profileManager.listProfiles(),
+      activeProfile: profileManager.getActiveProfile()
+    };
+  } catch (e) {
+    return { ok: false, message: e.message };
+  }
+});
+
 // ------------------------------------------------------------------ settings, sessions, misc IPC
 ipcMain.handle('settings:get', () => getSettings());
 ipcMain.handle('settings:set', (_e, patch) => {
@@ -353,11 +569,17 @@ ipcMain.handle('settings:set', (_e, patch) => {
   return next;
 });
 
-ipcMain.handle('sessions:list', () => readJson('sessions.json', []).map(publicSession));
+ipcMain.handle('sessions:list', () => {
+  const activeId = profileManager.getActiveProfileId();
+  return profileManager.getSessions(activeId).map(publicSession);
+});
 ipcMain.handle('sessions:save', (_e, session, secrets = {}) => {
   const clean = sanitizeSession(session || {});
-  if (!clean.host) return { ok: false, message: 'Host is required' };
-  const list = readJson('sessions.json', []);
+  if (clean.protocol === 'com' && !clean.serialPath) return { ok: false, message: 'COM / Serial port is required' };
+  if (clean.protocol !== 'com' && !clean.host) return { ok: false, message: 'Host is required' };
+
+  const activeId = profileManager.getActiveProfileId();
+  const list = profileManager.getSessions(activeId);
   const idx = list.findIndex((x) => x.id === clean.id);
   const prev = idx >= 0 ? list[idx] : {};
   if (prev.pw) clean.pw = prev.pw;
@@ -372,35 +594,38 @@ ipcMain.handle('sessions:save', (_e, session, secrets = {}) => {
     } else secretsSkipped = true;
   }
   if (idx >= 0) list[idx] = clean; else list.push(clean);
-  writeJson('sessions.json', list);
+  profileManager.saveSessions(activeId, list);
   return { ok: true, session: publicSession(clean), secretsSkipped };
 });
 ipcMain.handle('sessions:remove', (_e, id) => {
-  writeJson('sessions.json', readJson('sessions.json', []).filter((s) => s.id !== id));
+  const activeId = profileManager.getActiveProfileId();
+  profileManager.saveSessions(activeId, profileManager.getSessions(activeId).filter((s) => s.id !== id));
   return true;
 });
 ipcMain.handle('sessions:export', async () => {
-  const r = await dialog.showSaveDialog(win, { title: 'Export sessions', defaultPath: 'iqbal-terminal-sessions.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
+  const r = await dialog.showSaveDialog(win, { title: 'Export sessions (JSON)', defaultPath: 'iqbal-terminal-sessions.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
   if (r.canceled || !r.filePath) return { ok: false };
-  const list = readJson('sessions.json', []).map(({ pw, pp, ...s }) => s);   // never export secrets
-  fs.writeFileSync(r.filePath, JSON.stringify({ app: 'iqbal-terminal', sessions: list }, null, 2));
+  const activeId = profileManager.getActiveProfileId();
+  const list = profileManager.getSessions(activeId).map(({ pw, pp, ...s }) => s);
+  fs.writeFileSync(r.filePath, JSON.stringify({ app: 'iqbal-terminal-extended', sessions: list }, null, 2));
   return { ok: true, count: list.length };
 });
 ipcMain.handle('sessions:import', async () => {
-  const r = await dialog.showOpenDialog(win, { title: 'Import sessions', properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }] });
+  const r = await dialog.showOpenDialog(win, { title: 'Import sessions (JSON)', properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }] });
   if (r.canceled || !r.filePaths[0]) return { ok: false };
   try {
     const data = JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8'));
     const incoming = Array.isArray(data) ? data : data.sessions;
     if (!Array.isArray(incoming)) throw new Error('No sessions found in this file');
-    const list = readJson('sessions.json', []);
+    const activeId = profileManager.getActiveProfileId();
+    const list = profileManager.getSessions(activeId);
     let added = 0;
     for (const raw of incoming) {
       const s = sanitizeSession({ ...raw, id: undefined });
-      if (!s.host) continue;
+      if (s.protocol !== 'com' && !s.host) continue;
       list.push(s); added++;
     }
-    writeJson('sessions.json', list);
+    profileManager.saveSessions(activeId, list);
     return { ok: true, count: added };
   } catch (e) { return { ok: false, message: e.message }; }
 });
@@ -425,7 +650,6 @@ ipcMain.on('app:open-external', (_e, url) => { if (/^https?:\/\//i.test(String(u
 ipcMain.on('app:hide', () => { if (win) win.hide(); });
 ipcMain.on('app:quit', requestQuit);
 ipcMain.on('app:open-data-dir', () => shell.openPath(app.getPath('userData')));
-
 
 // ------------------------------------------------------------------ PiP (floating session windows)
 function finishDock(id, payload) {
@@ -462,7 +686,7 @@ ipcMain.handle('pip:open', (_e, data) => {
   pip.on('close', (e) => {
     if (quitting || docking || !pipWins.has(id)) return;
     e.preventDefault(); docking = true;
-    pip.webContents.send('pip:request-dock');          // the PiP replies with its screen contents
+    pip.webContents.send('pip:request-dock');
     setTimeout(() => { if (pipWins.has(id)) finishDock(id, null); }, 900);
   });
   return { ok: true };
@@ -509,12 +733,26 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on('second-instance', showWindow);
   app.whenReady().then(() => {
-    sftpApi = require('./lib/sftp').register({ ipcMain, dialog, getWin: () => (win && !win.isDestroyed() ? win : null), send, getConn: (id) => conns.get(id) });
+    profileManager = new ProfileManager(app.getPath('userData'));
+    sftpApi = require('./lib/sftp').register({
+      ipcMain,
+      dialog,
+      getWin: () => (win && !win.isDestroyed() ? win : null),
+      send,
+      getConn: (id) => {
+        const c = conns.get(id);
+        return c && c.protocol === 'ssh' ? c : null;
+      }
+    });
     Menu.setApplicationMenu(null);
     createWindow();
     createTray();
   });
-  app.on('before-quit', () => { quitting = true; for (const w of pipWins.values()) { if (!w.isDestroyed()) w.destroy(); } for (const id of [...conns.keys()]) { const c = conns.get(id); if (c) c.ready = false; dropConn(id); } });
+  app.on('before-quit', () => {
+    quitting = true;
+    for (const w of pipWins.values()) { if (!w.isDestroyed()) w.destroy(); }
+    for (const id of [...conns.keys()]) { const c = conns.get(id); if (c) c.ready = false; dropConn(id); }
+  });
   app.on('window-all-closed', () => { if (quitting || !tray) app.quit(); });
   app.on('activate', () => { if (!win) createWindow(); else showWindow(); });
 }

@@ -24,10 +24,12 @@
 
   let settings = {};
   let info = {};
+  let profiles = [];
+  let activeProfile = null;
   let sessions = [];
   const tabs = new Map();
   let activeId = null;
-  let lastSshId = null;
+  let lastTermId = null;
   const collapsedGroups = new Set();
 
   // ---------------------------------------------------------------- fonts & themes
@@ -42,7 +44,7 @@
   }
   const fontStack = (name) => `"${name}", "Cascadia Mono", Consolas, "DejaVu Sans Mono", "Liberation Mono", Menlo, monospace`;
   async function ensureFont(name, size) {
-    try { await Promise.all([document.fonts.load(`${size}px "${name}"`), document.fonts.load(`bold ${size}px "${name}"`)]); } catch (_) { /* ignore */ }
+    try { await Promise.all([document.fonts.load(`${size}px "${name}"`), document.fonts.load(`bold ${size}px "${name}"`)]); } catch (_) {}
   }
   const effectiveUiTheme = () => (settings.uiTheme === 'system'
     ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : settings.uiTheme);
@@ -78,7 +80,7 @@
     updateStatus();
   }
   async function saveSettings(patch) {
-    Object.assign(settings, patch);            // apply immediately so rapid key presses accumulate
+    Object.assign(settings, patch);
     await applySettings();
     api.settings.set(patch);
   }
@@ -166,16 +168,250 @@
   addEventListener('mousedown', (e) => { if (!ctx.contains(e.target)) hideCtx(); }, true);
   addEventListener('blur', hideCtx);
 
+  // ---------------------------------------------------------------- user profiles & .iuk backup/restore
+  function renderProfiles() {
+    const sel = $('#profileSelect');
+    sel.replaceChildren(...profiles.map((p) => h('option', { value: p.id, selected: activeProfile && p.id === activeProfile.id }, p.name)));
+    if (activeProfile) {
+      sel.value = activeProfile.id;
+      $('#profileDot').style.background = activeProfile.badgeColor || 'var(--accent)';
+    }
+    updateStatus();
+  }
+  async function loadProfiles() {
+    const st = await api.profiles.state();
+    profiles = st.profiles || [];
+    activeProfile = st.activeProfile || profiles[0] || null;
+    renderProfiles();
+  }
+  async function switchProfile(profileId) {
+    const st = await api.profiles.switch(profileId);
+    if (st.ok) {
+      profiles = st.profiles;
+      activeProfile = st.activeProfile;
+      renderProfiles();
+      await loadSessions();
+    }
+  }
+  function openProfilesModal() {
+    const listBox = h('div', { class: 'hist-list', style: 'margin-bottom:12px' });
+    const renderList = () => {
+      listBox.replaceChildren(...profiles.map((p) => {
+        const isCurrent = activeProfile && p.id === activeProfile.id;
+        return h('div', { class: 'hist-row' },
+          h('span', { class: 'profile-dot', style: `background:${p.badgeColor || 'var(--accent)'}` }),
+          h('strong', { style: 'flex:1' }, p.name, isCurrent ? ' (Active)' : ''),
+          !isCurrent ? h('button', { class: 'sf-btn', onclick: async () => { await switchProfile(p.id); renderList(); } }, 'Activate') : null,
+          h('button', { class: 'sf-btn', onclick: async () => {
+            const next = await promptText('Rename profile', 'New profile name:', p.name);
+            if (!next || !next.trim()) return;
+            const st = await api.profiles.rename(p.id, next.trim());
+            if (st.ok) { profiles = st.profiles; activeProfile = st.activeProfile; renderProfiles(); renderList(); }
+          } }, 'Rename'),
+          profiles.length > 1 ? h('button', { class: 'sf-btn', style: 'color:var(--danger)', onclick: async () => {
+            if (!confirm(`Delete profile "${p.name}" and all its saved sessions, keys and history?`)) return;
+            const st = await api.profiles.remove(p.id);
+            if (st.ok) { profiles = st.profiles; activeProfile = st.activeProfile; renderProfiles(); await loadSessions(); renderList(); }
+          } }, 'Delete') : null
+        );
+      }));
+    };
+    renderList();
+
+    const newName = h('input', { type: 'text', placeholder: 'e.g. Work Network, Home Lab, Customer A', style: 'flex:1' });
+    const createRow = h('div', { class: 'row', style: 'display:flex;gap:8px;margin-bottom:12px' },
+      newName,
+      h('button', { class: 'btn primary', onclick: async () => {
+        if (!newName.value.trim()) return;
+        const st = await api.profiles.create({ name: newName.value.trim() });
+        if (st.ok) { newName.value = ''; profiles = st.profiles; activeProfile = st.activeProfile; renderProfiles(); await loadSessions(); renderList(); }
+      } }, '+ Create Profile')
+    );
+
+    modal({
+      title: 'User Profiles (Sessions, History & Keys)',
+      wide: true,
+      body: h('div', {},
+        h('p', { class: 'hint' }, 'Each profile keeps its own SSH/Telnet/COM sessions, command history, and imported SSH keys. Export any profile to an encrypted .iuk file to move it to another PC.'),
+        createRow,
+        listBox
+      ),
+      buttons: [
+        { label: 'Export / Import .iuk…', left: true, onClick: (c) => { c.close(); openIukModal(); return false; } },
+        { label: 'Close', kind: 'primary', primary: true }
+      ]
+    });
+  }
+
+  function openIukModal(defaultTab = 'export') {
+    let mode = defaultTab;
+    const tabExport = h('button', { class: 'btn' + (mode === 'export' ? ' primary' : ''), type: 'button', onclick: () => setMode('export') }, 'Export Profile (.iuk)');
+    const tabImport = h('button', { class: 'btn' + (mode === 'import' ? ' primary' : ''), type: 'button', onclick: () => setMode('import') }, 'Import Profile (.iuk)');
+
+    // Export fields
+    const profSel = h('select', {}, profiles.map((p) => h('option', { value: p.id, selected: activeProfile && p.id === activeProfile.id }, p.name)));
+    const expPass = h('input', { type: 'password', placeholder: 'Minimum 6 characters', autocomplete: 'new-password' });
+    const expPass2 = h('input', { type: 'password', placeholder: 'Confirm passphrase', autocomplete: 'new-password' });
+    const incSecrets = h('input', { type: 'checkbox', checked: true });
+    const expErr = h('div', { class: 'err full' });
+    const expOutBox = h('div', { class: 'hash-box', hidden: true });
+
+    const exportPane = h('div', {},
+      h('p', { class: 'hint' }, 'Encrypts the selected profile (saved SSH, Telnet & COM sessions, command history, and all SSH private keys) using AES-256-GCM and calculates SHA-256 & MD5 checksums.'),
+      h('div', { class: 'form-grid' },
+        h('label', {}, 'Profile to export'), profSel,
+        h('label', {}, 'Passphrase'), expPass,
+        h('label', {}, 'Confirm passphrase'), expPass2,
+        h('label', {}, 'Credentials'), h('label', { class: 'check' }, incSecrets, 'Include saved session passwords & key passphrases'),
+        expErr
+      ),
+      expOutBox
+    );
+
+    // Import fields
+    const impPass = h('input', { type: 'password', placeholder: 'Enter .iuk export passphrase', autocomplete: 'off' });
+    const impName = h('input', { type: 'text', placeholder: 'Optional — leave blank to keep original profile name' });
+    const impErr = h('div', { class: 'err full' });
+    const impOutBox = h('div', { class: 'hash-box', hidden: true });
+
+    const importPane = h('div', {},
+      h('p', { class: 'hint' }, 'Select an encrypted .iuk archive exported from any PC running Iqbal Terminal Extended. All sessions, history, and SSH keys will be restored and verified with SHA-256 & MD5.'),
+      h('div', { class: 'form-grid' },
+        h('label', {}, 'Decryption passphrase'), impPass,
+        h('label', {}, 'Profile name'), impName,
+        impErr
+      ),
+      impOutBox
+    );
+
+    const makeHashRow = (label, value) => {
+      const inp = h('input', { type: 'text', value, readonly: true });
+      const copyBtn = h('button', { class: 'sf-btn', type: 'button', onclick: () => {
+        api.clipboard.write(value);
+        copyBtn.textContent = 'Copied!';
+        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
+      } }, 'Copy');
+      return h('div', { class: 'hash-row' }, h('strong', { style: 'width:58px' }, label), inp, copyBtn);
+    };
+
+    const actionBtn = h('button', { class: 'btn primary', type: 'button', onclick: async () => {
+      if (mode === 'export') {
+        expErr.textContent = '';
+        if (expPass.value.length < 6) { expErr.textContent = 'Passphrase must be at least 6 characters.'; return; }
+        if (expPass.value !== expPass2.value) { expErr.textContent = 'Passphrases do not match.'; return; }
+        actionBtn.disabled = true;
+        const r = await api.iuk.export({ profileId: profSel.value, passphrase: expPass.value, includeSecrets: incSecrets.checked });
+        actionBtn.disabled = false;
+        if (r.canceled) return;
+        if (!r.ok) { expErr.textContent = r.message || 'Export failed.'; return; }
+        expOutBox.hidden = false;
+        expOutBox.replaceChildren(
+          h('div', {}, h('strong', {}, 'Exported .iuk: '), r.filePath),
+          h('div', { class: 'hint' }, `Bundled ${r.counts.sessions} session(s), ${r.counts.history} history item(s), and ${r.counts.keys} key file(s).`),
+          makeHashRow('SHA-256', r.sha256),
+          makeHashRow('MD5', r.md5),
+          h('div', { style: 'display:flex;justify-content:flex-end;margin-top:4px' },
+            h('button', { class: 'sf-btn', type: 'button', onclick: async () => {
+              const s = await api.iuk.saveChecksums({ iukFilePath: r.filePath, sha256: r.sha256, md5: r.md5 });
+              if (s.ok) toast('Checksums Saved', `Saved SHA-256 & MD5 checksums to:\n${s.path}`);
+            } }, 'Save .checksums.txt File')
+          )
+        );
+      } else {
+        impErr.textContent = '';
+        if (!impPass.value) { impErr.textContent = 'Enter the decryption passphrase first.'; return; }
+        actionBtn.disabled = true;
+        const r = await api.iuk.import({ passphrase: impPass.value, customProfileName: impName.value.trim() });
+        actionBtn.disabled = false;
+        if (r.canceled) return;
+        if (!r.ok) { impErr.textContent = r.message || 'Import failed.'; return; }
+        profiles = r.profiles;
+        activeProfile = r.activeProfile;
+        renderProfiles();
+        await loadSessions();
+        impOutBox.hidden = false;
+        impOutBox.replaceChildren(
+          h('div', {}, h('strong', { style: 'color:var(--ok)' }, `Imported & activated profile "${r.profile.name}"`)),
+          h('div', { class: 'hint' }, `Restored ${r.counts.sessions} session(s), ${r.counts.history} history item(s), and ${r.counts.keys} key file(s).`),
+          makeHashRow('SHA-256', r.checksums.sha256),
+          makeHashRow('MD5', r.checksums.md5)
+        );
+      }
+    } }, 'Choose File & Export .iuk');
+
+    function setMode(next) {
+      mode = next;
+      tabExport.classList.toggle('primary', mode === 'export');
+      tabImport.classList.toggle('primary', mode === 'import');
+      exportPane.hidden = mode !== 'export';
+      importPane.hidden = mode !== 'import';
+      actionBtn.textContent = mode === 'export' ? 'Choose Destination & Export .iuk' : 'Select .iuk File & Import';
+    }
+    setMode(defaultTab);
+
+    const ctl = modal({
+      title: 'Encrypted Profile Archive (.iuk)',
+      wide: true,
+      body: h('div', {},
+        h('div', { style: 'display:flex;gap:8px;margin-bottom:12px' }, tabExport, tabImport),
+        exportPane,
+        importPane
+      ),
+      buttons: [{ label: 'Close' }]
+    });
+    ctl.el.querySelector('footer').append(actionBtn);
+  }
+
+  // ---------------------------------------------------------------- command history modal
+  async function openHistoryModal() {
+    let items = (await api.history.list()).slice().reverse();
+    const filter = h('input', { type: 'search', placeholder: 'Filter command history…', style: 'width:100%', spellcheck: false });
+    const listEl = h('div', { class: 'hist-list' });
+
+    const render = () => {
+      const q = filter.value.trim().toLowerCase();
+      const shown = items.filter((it) => !q || `${it.command} ${it.sessionName} ${it.protocol}`.toLowerCase().includes(q));
+      if (!shown.length) {
+        listEl.replaceChildren(h('div', { class: 'empty-list' }, 'No commands recorded in this profile yet.'));
+        return;
+      }
+      listEl.replaceChildren(...shown.slice(0, 300).map((it) => h('div', { class: 'hist-row' },
+        h('span', { class: 'proto-tag ' + (it.protocol || 'ssh') }, (it.protocol || 'ssh').toUpperCase()),
+        h('span', { class: 'hist-cmd', title: it.command }, it.command),
+        h('span', { class: 'hist-meta' }, `${it.sessionName || ''} · ${new Date(it.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`),
+        h('button', { class: 'sf-btn', title: 'Copy command', onclick: () => api.clipboard.write(it.command) }, 'Copy'),
+        h('button', { class: 'sf-btn', title: 'Send to active terminal', onclick: () => sendToTerminal(it.command + '\n') }, 'Run')
+      )));
+    };
+    filter.addEventListener('input', render);
+    render();
+
+    modal({
+      title: `Command History — ${activeProfile ? activeProfile.name : 'Default'}`,
+      wide: true,
+      body: h('div', {}, filter, listEl),
+      buttons: [
+        { label: 'Clear History', kind: 'danger', left: true, close: false, onClick: async () => {
+          if (!confirm('Clear all saved command history for this profile?')) return;
+          await api.history.clear();
+          items = [];
+          render();
+        } },
+        { label: 'Close', kind: 'primary', primary: true }
+      ]
+    });
+  }
+
   // ---------------------------------------------------------------- sessions sidebar
   async function loadSessions() { sessions = await api.sessions.list(); renderSessions(); }
   function renderSessions() {
     const q = $('#sessionFilter').value.trim().toLowerCase();
     const list = $('#sessionList');
-    const shown = sessions.filter((s) => !q || `${s.name} ${s.host} ${s.username} ${s.group}`.toLowerCase().includes(q))
+    const shown = sessions.filter((s) => !q || `${s.name} ${s.host} ${s.username} ${s.serialPath} ${s.protocol} ${s.group}`.toLowerCase().includes(q))
       .sort((a, b) => (a.group || '').localeCompare(b.group || '') || a.name.localeCompare(b.name));
     list.replaceChildren();
     if (!shown.length) {
-      list.append(h('div', { class: 'empty-list' }, sessions.length ? 'No sessions match your search.' : 'No saved sessions yet. Click ＋ to add one, or use Quick connect below.'));
+      list.append(h('div', { class: 'empty-list' }, sessions.length ? 'No sessions match your search.' : 'No saved sessions yet. Click ＋ to add SSH, Telnet, or COM/Serial.'));
       return;
     }
     let lastGroup = null;
@@ -187,14 +423,25 @@
         list.append(title);
       } else if (lastGroup === null) lastGroup = g;
       if (collapsedGroups.has(g)) continue;
-      const icon = { password: '🔒', key: '🔑', agent: '🛡' }[s.auth] || '🔒';
-      const row = h('div', { class: 'session', title: `${s.username}@${s.host}:${s.port}`,
+
+      const proto = s.protocol || 'ssh';
+      const icon = proto === 'com' ? '🔌' : proto === 'telnet' ? '🌐' : ({ password: '🔒', key: '🔑', agent: '🛡' }[s.auth] || '🔒');
+      const subText = proto === 'com'
+        ? `${s.serialPath || 'COM'} · ${s.baudRate || 115200} ${s.dataBits || 8}${(s.parity || 'N')[0].toUpperCase()}${s.stopBits || 1}`
+        : proto === 'telnet'
+          ? `${s.host}:${s.port || 23}`
+          : `${s.username}@${s.host}${s.port !== 22 ? ':' + s.port : ''}`;
+
+      const row = h('div', { class: 'session', title: subText,
         ondblclick: () => openTab(s),
         oncontextmenu: (e) => { e.preventDefault(); showCtx(e.clientX, e.clientY, [
           { label: 'Connect', action: () => openTab(s) }, { label: 'Connect in PiP window', action: () => openTab(s, { pip: true }) }, { label: 'Edit…', action: () => editSession(s) },
           { label: 'Duplicate', action: () => duplicateSession(s) }, '-', { label: 'Delete', action: () => deleteSession(s) }]); } },
         h('span', { class: 'ico' }, icon),
-        h('div', { class: 'meta' }, h('div', { class: 'name' }, s.name), h('div', { class: 'sub' }, `${s.username}@${s.host}${s.port !== 22 ? ':' + s.port : ''}`)),
+        h('div', { class: 'meta' },
+          h('div', { class: 'name' }, h('span', { class: 'proto-tag ' + proto }, proto), s.name),
+          h('div', { class: 'sub' }, subText)
+        ),
         h('button', { class: 'icon-btn edit', title: 'Edit', onclick: (e) => { e.stopPropagation(); editSession(s); } }, '✎'));
       list.append(row);
     }
@@ -208,59 +455,154 @@
     if (r.ok) await loadSessions();
   }
 
-  // ---------------------------------------------------------------- session editor
+  // ---------------------------------------------------------------- session editor (SSH / Telnet / COM)
   function editSession(existing, prefill) {
-    const s = existing || { port: 22, auth: 'password', ...prefill };
+    const s = existing || { protocol: 'ssh', port: 22, auth: 'password', baudRate: 115200, dataBits: 8, parity: 'none', stopBits: 1, flowControl: 'none', lineEnding: 'crlf', termType: 'xterm-256color', ...prefill };
     const f = {
-      name: h('input', { type: 'text', value: s.name || '', placeholder: 'e.g. Production web server' }),
+      protocol: h('select', {},
+        h('option', { value: 'ssh' }, 'SSH (Secure Shell + SFTP)'),
+        h('option', { value: 'telnet' }, 'Telnet (TCP Raw / RFC 854)'),
+        h('option', { value: 'com' }, 'COM / Serial Port')),
+      name: h('input', { type: 'text', value: s.name || '', placeholder: 'e.g. Production Server / Core Switch / Router Console' }),
       group: h('input', { type: 'text', value: s.group || '', list: 'groupList', placeholder: 'optional' }),
       host: h('input', { type: 'text', value: s.host || '', placeholder: 'hostname or IP address', spellcheck: false }),
-      port: h('input', { type: 'number', value: s.port || 22, min: 1, max: 65535, style: 'width:90px;flex:none' }),
+      port: h('input', { type: 'number', value: s.port || (s.protocol === 'telnet' ? 23 : 22), min: 1, max: 65535, style: 'width:90px;flex:none' }),
       username: h('input', { type: 'text', value: s.username || '', spellcheck: false }),
       auth: h('select', {}, h('option', { value: 'password' }, 'Password'), h('option', { value: 'key' }, 'Private key file (PEM / OpenSSH / PPK)'), h('option', { value: 'agent' }, 'SSH agent (Pageant / ssh-agent)')),
       keyPath: h('input', { type: 'text', value: s.keyPath || '', placeholder: 'Path to .pem, .ppk or OpenSSH key', spellcheck: false }),
       password: h('input', { type: 'password', autocomplete: 'off', placeholder: s.hasPassword ? 'Saved — leave blank to keep' : 'Optional: save password' }),
       passphrase: h('input', { type: 'password', autocomplete: 'off', placeholder: s.hasPassphrase ? 'Saved — leave blank to keep' : 'Optional: save key passphrase' }),
       clearPw: h('input', { type: 'checkbox' }), clearPp: h('input', { type: 'checkbox' }),
-      startup: h('input', { type: 'text', value: s.startupCommand || '', placeholder: 'Optional command to run after login', spellcheck: false })
+      // Telnet
+      termType: h('input', { type: 'text', value: s.termType || 'xterm-256color', spellcheck: false }),
+      // COM / Serial
+      serialSelect: h('select', {}, h('option', { value: s.serialPath || '' }, s.serialPath || 'Scanning ports…')),
+      serialCustom: h('input', { type: 'text', value: s.serialPath || '', placeholder: 'e.g. COM3 or /dev/ttyUSB0', spellcheck: false }),
+      baudRate: h('select', {}, [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600].map((b) => h('option', { value: b }, String(b)))),
+      dataBits: h('select', {}, h('option', { value: '8' }, '8 bits'), h('option', { value: '7' }, '7 bits')),
+      parity: h('select', {}, h('option', { value: 'none' }, 'None'), h('option', { value: 'even' }, 'Even'), h('option', { value: 'odd' }, 'Odd'), h('option', { value: 'mark' }, 'Mark'), h('option', { value: 'space' }, 'Space')),
+      stopBits: h('select', {}, h('option', { value: '1' }, '1 bit'), h('option', { value: '2' }, '2 bits')),
+      flowControl: h('select', {}, h('option', { value: 'none' }, 'None'), h('option', { value: 'rtscts' }, 'RTS / CTS (Hardware)'), h('option', { value: 'xonxoff' }, 'XON / XOFF (Software)')),
+      lineEnding: h('select', {}, h('option', { value: 'crlf' }, 'CRLF (\\r\\n)'), h('option', { value: 'cr' }, 'CR (\\r)'), h('option', { value: 'lf' }, 'LF (\\n)')),
+      localEcho: h('input', { type: 'checkbox', checked: !!s.localEcho }),
+      startup: h('input', { type: 'text', value: s.startupCommand || '', placeholder: 'Optional command to send after connect', spellcheck: false })
     };
+    f.protocol.value = s.protocol || 'ssh';
     f.auth.value = s.auth || 'password';
+    f.baudRate.value = String(s.baudRate || 115200);
+    f.dataBits.value = String(s.dataBits || 8);
+    f.parity.value = s.parity || 'none';
+    f.stopBits.value = String(s.stopBits || 1);
+    f.flowControl.value = s.flowControl || 'none';
+    f.lineEnding.value = s.lineEnding || 'crlf';
+
+    const scanComPorts = async () => {
+      const ports = await api.serial.list();
+      const opts = ports.map((p) => h('option', { value: p.path }, p.label));
+      if (s.serialPath && !ports.some((p) => p.path === s.serialPath)) {
+        opts.unshift(h('option', { value: s.serialPath }, s.serialPath));
+      }
+      if (!opts.length) opts.push(h('option', { value: '' }, 'No COM ports detected — type path below'));
+      f.serialSelect.replaceChildren(...opts);
+      if (s.serialPath) f.serialSelect.value = s.serialPath;
+      else if (ports[0]) { f.serialSelect.value = ports[0].path; f.serialCustom.value = ports[0].path; }
+    };
+    f.serialSelect.addEventListener('change', () => { if (f.serialSelect.value) f.serialCustom.value = f.serialSelect.value; });
+    scanComPorts();
+
     const groups = [...new Set(sessions.map((x) => x.group).filter(Boolean))];
     const errBox = h('div', { class: 'err full' });
     const rows = {
+      hostLabel: h('label', {}, 'Host'), hostRow: h('div', { class: 'row' }, f.host, h('label', { style: 'margin:0 2px' }, 'Port'), f.port),
+      userLabel: h('label', {}, 'User name'), userInput: f.username,
+      authSec: h('div', { class: 'section' }, 'Authentication'),
+      authLabel: h('label', {}, 'Method'), authInput: f.auth,
       key: h('label', {}, 'Key file'), keyRow: h('div', { class: 'row' }, f.keyPath, h('button', { class: 'btn', type: 'button', onclick: async () => { const p = await api.pickKey(); if (p) f.keyPath.value = p; } }, 'Browse…')),
       pwLabel: h('label', {}, 'Saved password'), pwRow: h('div', {}, h('div', { class: 'row' }, f.password),
         s.hasPassword ? h('label', { class: 'check hint' }, f.clearPw, 'Remove saved password') : null),
       ppLabel: h('label', {}, 'Key passphrase'), ppRow: h('div', {}, h('div', { class: 'row' }, f.passphrase),
-        s.hasPassphrase ? h('label', { class: 'check hint' }, f.clearPp, 'Remove saved passphrase') : null)
+        s.hasPassphrase ? h('label', { class: 'check hint' }, f.clearPp, 'Remove saved passphrase') : null),
+      telnetLabel: h('label', {}, 'Terminal type'), telnetInput: f.termType,
+      comSec: h('div', { class: 'section' }, 'Serial / COM Configuration'),
+      comPortLabel: h('label', {}, 'Detected port'), comPortRow: h('div', { class: 'row' }, f.serialSelect, h('button', { class: 'btn', type: 'button', onclick: scanComPorts }, 'Refresh')),
+      comPathLabel: h('label', {}, 'Device / Port path'), comPathInput: f.serialCustom,
+      comBaudLabel: h('label', {}, 'Baud rate'), comBaudInput: f.baudRate,
+      comFrameLabel: h('label', {}, 'Framing'), comFrameRow: h('div', { class: 'row' }, f.dataBits, f.parity, f.stopBits),
+      comFlowLabel: h('label', {}, 'Flow & line ending'), comFlowRow: h('div', { class: 'row' }, f.flowControl, f.lineEnding),
+      comEchoLabel: h('label', {}, 'Local echo'), comEchoInput: h('label', { class: 'check' }, f.localEcho, 'Echo typed characters locally')
     };
     if (!info.secretsAvailable) { f.password.disabled = true; f.passphrase.disabled = true; }
+
+    let prevProto = f.protocol.value;
     const refresh = () => {
+      const proto = f.protocol.value;
+      if (proto !== prevProto) {
+        if (proto === 'telnet' && Number(f.port.value) === 22) f.port.value = 23;
+        if (proto === 'ssh' && Number(f.port.value) === 23) f.port.value = 22;
+        prevProto = proto;
+      }
+      const isSsh = proto === 'ssh';
+      const isTelnet = proto === 'telnet';
+      const isCom = proto === 'com';
       const a = f.auth.value;
-      rows.key.hidden = rows.keyRow.hidden = a !== 'key';
-      rows.ppLabel.hidden = rows.ppRow.hidden = a !== 'key';
-      rows.pwLabel.hidden = rows.pwRow.hidden = a !== 'password';
+
+      rows.hostLabel.hidden = rows.hostRow.hidden = isCom;
+      rows.userLabel.hidden = rows.userInput.hidden = !isSsh;
+      rows.authSec.hidden = rows.authLabel.hidden = rows.authInput.hidden = !isSsh;
+      rows.key.hidden = rows.keyRow.hidden = !isSsh || a !== 'key';
+      rows.ppLabel.hidden = rows.ppRow.hidden = !isSsh || a !== 'key';
+      rows.pwLabel.hidden = rows.pwRow.hidden = !isSsh || a !== 'password';
+      rows.telnetLabel.hidden = rows.telnetInput.hidden = !isTelnet;
+
+      rows.comSec.hidden = rows.comPortLabel.hidden = rows.comPortRow.hidden = !isCom;
+      rows.comPathLabel.hidden = rows.comPathInput.hidden = !isCom;
+      rows.comBaudLabel.hidden = rows.comBaudInput.hidden = !isCom;
+      rows.comFrameLabel.hidden = rows.comFrameRow.hidden = !isCom;
+      rows.comFlowLabel.hidden = rows.comFlowRow.hidden = !isCom;
+      rows.comEchoLabel.hidden = rows.comEchoInput.hidden = !isCom;
     };
-    f.auth.addEventListener('change', refresh); refresh();
+    f.protocol.addEventListener('change', refresh);
+    f.auth.addEventListener('change', refresh);
+    refresh();
+
     const body = h('div', { class: 'form-grid' },
       h('datalist', { id: 'groupList' }, groups.map((g) => h('option', { value: g }))),
       h('div', { class: 'section' }, 'Connection'),
+      h('label', {}, 'Protocol'), f.protocol,
       h('label', {}, 'Session name'), f.name, h('label', {}, 'Group / folder'), f.group,
-      h('label', {}, 'Host'), h('div', { class: 'row' }, f.host, h('label', { style: 'margin:0 2px' }, 'Port'), f.port),
-      h('label', {}, 'User name'), f.username,
-      h('div', { class: 'section' }, 'Authentication'),
-      h('label', {}, 'Method'), f.auth,
+      rows.hostLabel, rows.hostRow,
+      rows.userLabel, rows.userInput,
+      rows.telnetLabel, rows.telnetInput,
+      rows.authSec, rows.authLabel, rows.authInput,
       rows.key, rows.keyRow, rows.pwLabel, rows.pwRow, rows.ppLabel, rows.ppRow,
-      !info.secretsAvailable ? h('div', { class: 'hint full' }, 'Saving passwords is unavailable because no OS keyring was found, so you will be asked for them at connect time.') : null,
-      h('div', { class: 'section' }, 'After login'),
+      rows.comSec,
+      rows.comPortLabel, rows.comPortRow,
+      rows.comPathLabel, rows.comPathInput,
+      rows.comBaudLabel, rows.comBaudInput,
+      rows.comFrameLabel, rows.comFrameRow,
+      rows.comFlowLabel, rows.comFlowRow,
+      rows.comEchoLabel, rows.comEchoInput,
+      h('div', { class: 'section' }, 'After connect'),
       h('label', {}, 'Startup command'), f.startup, errBox);
 
     const collect = () => {
-      const data = { id: s.id, name: f.name.value, group: f.group.value, host: f.host.value, port: f.port.value, username: f.username.value,
-        auth: f.auth.value, keyPath: f.keyPath.value, startupCommand: f.startup.value };
-      if (!data.host.trim()) { errBox.textContent = 'Host is required.'; return null; }
-      if (!data.username.trim()) { errBox.textContent = 'User name is required.'; return null; }
-      if (data.auth === 'key' && !data.keyPath.trim()) { errBox.textContent = 'Choose a key file.'; return null; }
+      const proto = f.protocol.value;
+      const data = {
+        id: s.id, protocol: proto, name: f.name.value, group: f.group.value,
+        host: f.host.value, port: f.port.value, username: f.username.value,
+        auth: f.auth.value, keyPath: f.keyPath.value, termType: f.termType.value,
+        serialPath: f.serialCustom.value.trim() || f.serialSelect.value,
+        baudRate: f.baudRate.value, dataBits: f.dataBits.value, parity: f.parity.value,
+        stopBits: f.stopBits.value, flowControl: f.flowControl.value, lineEnding: f.lineEnding.value,
+        localEcho: f.localEcho.checked, startupCommand: f.startup.value
+      };
+      if (proto === 'com') {
+        if (!data.serialPath) { errBox.textContent = 'Select or enter a COM / Serial port path.'; return null; }
+      } else {
+        if (!data.host.trim()) { errBox.textContent = 'Host is required.'; return null; }
+        if (proto === 'ssh' && !data.username.trim()) { errBox.textContent = 'User name is required.'; return null; }
+        if (proto === 'ssh' && data.auth === 'key' && !data.keyPath.trim()) { errBox.textContent = 'Choose a key file.'; return null; }
+      }
       return data;
     };
     const persist = async () => {
@@ -276,7 +618,7 @@
       return r.session;
     };
     modal({
-      title: existing ? 'Edit session' : 'New session', body, wide: true,
+      title: existing ? 'Edit session' : 'New session (SSH / Telnet / COM)', body, wide: true,
       buttons: [
         ...(existing ? [{ label: 'Delete', kind: 'danger', left: true, onClick: async () => { await deleteSession(existing); } }] : []),
         { label: 'Cancel' },
@@ -300,6 +642,7 @@
   async function openTab(sess, opts = {}) {
     await ensureFont(settings.fontFamily, settings.fontSize);
     const id = uid();
+    const proto = sess.protocol || 'ssh';
     const pane = h('div', { class: 'pane hidden', dataset: { id } });
     const termWrap = h('div', { class: 'term-wrap' });
     pane.append(termWrap);
@@ -312,7 +655,8 @@
     term.loadAddon(new WebLinksAddon.WebLinksAddon((_e, uri) => api.openExternal(uri)));
     term.open(termWrap);
     new ResizeObserver(() => { if (id === activeId) requestAnimationFrame(fitActive); }).observe(termWrap);
-    const tab = { id, kind: 'ssh', serialize, popped: false, openInPip: !!opts.pip, sess: { ...sess }, term, fit, search, pane, state: 'connecting', title: sess.name || `${sess.username}@${sess.host}`, activity: false, fp: '' };
+    const defaultTitle = proto === 'com' ? `${sess.serialPath} (${sess.baudRate || 115200})` : proto === 'telnet' ? `Telnet ${sess.host}` : `${sess.username}@${sess.host}`;
+    const tab = { id, kind: 'term', protocol: proto, serialize, popped: false, openInPip: !!opts.pip, sess: { ...sess, protocol: proto }, term, fit, search, pane, state: 'connecting', title: sess.name || defaultTitle, activity: false, fp: '' };
     tabs.set(id, tab);
 
     term.attachCustomKeyEventHandler((e) => {
@@ -324,13 +668,34 @@
       if (e.shiftKey && !ctrl && !alt && e.code === 'Insert') { e.preventDefault(); pasteInto(tab); return false; }
       return true;
     });
+
+    let cmdBuffer = '';
     term.onData((d) => {
-      if (tab.state === 'connected') api.write(id, d);
-      else if (tab.state === 'closed' && d === '\r') connectTab(tab);
+      if (tab.state === 'connected') {
+        api.write(id, d);
+        if (d === '\r') {
+          const cleaned = cmdBuffer.trim();
+          if (cleaned) {
+            api.history.append({
+              protocol: tab.protocol,
+              sessionName: tab.title,
+              target: tab.protocol === 'com' ? tab.sess.serialPath : `${tab.sess.host}:${tab.sess.port}`,
+              command: cleaned
+            });
+          }
+          cmdBuffer = '';
+        } else if (d === '\x7f' || d === '\b') {
+          cmdBuffer = cmdBuffer.slice(0, -1);
+        } else if (d === '\x03' || d === '\x15') {
+          cmdBuffer = '';
+        } else if (d.length === 1 && d >= ' ') {
+          cmdBuffer += d;
+        }
+      } else if (tab.state === 'closed' && d === '\r') connectTab(tab);
     });
     term.onResize(({ cols, rows }) => { if (tab.state === 'connected') api.resize(id, cols, rows); updateStatus(); });
     term.onSelectionChange(() => { if (settings.copyOnSelect && term.hasSelection()) api.clipboard.write(term.getSelection()); });
-    term.onTitleChange((t) => { tab.remoteTitle = t; if (id === activeId) document.title = `${t} — Iqbal Terminal`; });
+    term.onTitleChange((t) => { tab.remoteTitle = t; if (id === activeId) document.title = `${t} — Iqbal Terminal Extended`; });
     termWrap.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       if (settings.rightClick === 'paste') { if (term.hasSelection()) { copySelection(tab); term.clearSelection(); } else pasteInto(tab); return; }
@@ -339,7 +704,9 @@
         { label: 'Select all', action: () => term.selectAll() }, { label: 'Find…', kb: 'Ctrl+Shift+F', action: openFind }, '-',
         { label: 'Clear scrollback', action: () => term.clear() },
         ...(tab.state === 'closed' ? [{ label: 'Reconnect', kb: 'Enter', action: () => connectTab(tab) }] : []),
-        { label: 'File manager', kb: 'Ctrl+Shift+D', action: () => toggleFiles(tab) }, { label: 'Pop out (PiP)', kb: 'Ctrl+Shift+P', action: () => popOut(tab) },
+        ...(tab.protocol === 'ssh' ? [{ label: 'File manager', kb: 'Ctrl+Shift+D', action: () => toggleFiles(tab) }] : []),
+        ...(tab.protocol === 'com' ? [{ label: 'Send Serial Break', action: () => api.serial.signals(tab.id, { brk: true }).then(() => setTimeout(() => api.serial.signals(tab.id, { brk: false }), 250)) }] : []),
+        { label: 'Pop out (PiP)', kb: 'Ctrl+Shift+P', action: () => popOut(tab) },
         { label: 'Duplicate tab', kb: 'Ctrl+Shift+T', action: () => openTab(tab.sess) }, { label: 'Close tab', kb: 'Ctrl+Shift+W', action: () => closeTab(id) }]);
     });
     termWrap.addEventListener('wheel', (e) => { if (e.ctrlKey) { e.preventDefault(); setFontSize(settings.fontSize + (e.deltaY < 0 ? 1 : -1)); } }, { passive: false });
@@ -352,8 +719,12 @@
 
   async function connectTab(tab, secrets = {}, remember = false) {
     const s = tab.sess;
+    const proto = s.protocol || 'ssh';
     setState(tab, 'connecting');
-    if (!Object.keys(secrets).length) tab.term.write(`\x1b[90mConnecting to ${s.username}@${s.host}:${s.port} …\x1b[0m\r\n`);
+    if (!Object.keys(secrets).length) {
+      const targetStr = proto === 'com' ? `${s.serialPath} @ ${s.baudRate || 115200} baud` : proto === 'telnet' ? `Telnet ${s.host}:${s.port}` : `${s.username}@${s.host}:${s.port}`;
+      tab.term.write(`\x1b[90mConnecting to ${targetStr} …\x1b[0m\r\n`);
+    }
     const res = await api.connect({ id: tab.id, sessionId: s.id || null, params: s, secrets, remember, cols: tab.term.cols, rows: tab.term.rows });
     if (!tabs.has(tab.id)) return;
     if (res.ok) { tab.fp = res.fingerprint || ''; setState(tab, 'connected'); api.resize(tab.id, tab.term.cols, tab.term.rows); if (tab.sftp && !tab.sftp.el.hidden) tab.sftp.refresh(); if (tab.openInPip) { tab.openInPip = false; popOut(tab); } return; }
@@ -371,12 +742,14 @@
   function setState(tab, state) { tab.state = state; renderTabs(); updateStatus(); }
   function renderTabs() {
     const bar = $('#tabs');
-    bar.replaceChildren(...[...tabs.values()].map((t, i) => h('div', {
+    bar.replaceChildren(...[...tabs.values()].map((t) => h('div', {
       class: 'tab' + (t.id === activeId ? ' active' : '') + (t.activity ? ' activity' : ''), role: 'tab', title: t.remoteTitle ? `${t.title} — ${t.remoteTitle}` : t.title,
       onmousedown: (e) => { if (e.button === 1) { e.preventDefault(); closeTab(t.id); } else if (e.button === 0) activateTab(t.id); },
       oncontextmenu: (e) => { e.preventDefault(); showCtx(e.clientX, e.clientY, t.kind === 'editor'
         ? [{ label: 'Save', kb: 'Ctrl+S', action: () => t.editor.save() }, { label: 'Close tab', action: () => closeTab(t.id) }]
-        : [{ label: 'File manager', kb: 'Ctrl+Shift+D', action: () => toggleFiles(t) }, { label: t.popped ? 'Dock back to tab' : 'Pop out (PiP)', kb: 'Ctrl+Shift+P', action: () => popOut(t) }, { label: 'Duplicate tab', action: () => openTab(t.sess) }, '-', { label: 'Close tab', action: () => closeTab(t.id) }]); }
+        : [...(t.protocol === 'ssh' ? [{ label: 'File manager', kb: 'Ctrl+Shift+D', action: () => toggleFiles(t) }] : []),
+           { label: t.popped ? 'Dock back to tab' : 'Pop out (PiP)', kb: 'Ctrl+Shift+P', action: () => popOut(t) },
+           { label: 'Duplicate tab', action: () => openTab(t.sess) }, '-', { label: 'Close tab', action: () => closeTab(t.id) }]); }
     }, h('span', { class: 'dot ' + (t.kind === 'editor' ? 'editor' : t.popped ? 'popped' : t.state) }),
     h('span', { class: 'label' }, (t.popped ? 'PiP · ' : '') + t.title + (t.dirty ? ' •' : '')),
     h('span', { class: 'x', title: 'Close', onmousedown: (e) => e.stopPropagation(), onclick: () => closeTab(t.id) }, '×'))));
@@ -387,9 +760,9 @@
     activeId = id; t.activity = false;
     for (const x of tabs.values()) x.pane.classList.toggle('hidden', x.id !== id);
     renderTabs();
-    if (t.kind === 'ssh') lastSshId = id;
+    if (t.kind === 'term') lastTermId = id;
     requestAnimationFrame(() => { if (t.kind === 'editor') t.editor.focus(); else { fitActive(); if (!t.popped) t.term.focus(); } });
-    document.title = (t.remoteTitle ? t.remoteTitle : t.title) + ' — Iqbal Terminal';
+    document.title = (t.remoteTitle ? t.remoteTitle : t.title) + ' — Iqbal Terminal Extended';
     updateStatus();
   }
   function closeTab(id) {
@@ -400,10 +773,10 @@
     if (activeId === id) {
       activeId = null;
       const rest = [...tabs.keys()];
-      if (rest.length) activateTab(rest[Math.min(rest.length - 1, [...tabs.keys()].length - 1)]);
+      if (rest.length) activateTab(rest[rest.length - 1]);
     }
     renderTabs(); updateStatus();
-    if (!tabs.size) document.title = 'Iqbal Terminal';
+    if (!tabs.size) document.title = 'Iqbal Terminal Extended';
   }
   function cycleTab(dir) {
     const ids = [...tabs.keys()]; if (ids.length < 2) return;
@@ -411,20 +784,29 @@
   }
   function fitActive() {
     const t = tabs.get(activeId); if (!t || t.kind === 'editor') return;
-    try { t.fit.fit(); } catch (_) { /* pane not measurable yet */ }
+    try { t.fit.fit(); } catch (_) {}
   }
   function updateStatus() {
     const t = tabs.get(activeId);
-    if (t && t.kind === 'editor') { $('#statusLeft').textContent = `${t.title}${t.dirty ? ' (unsaved changes)' : ''}`; $('#statusRight').textContent = t.editor.stats(); return; }
-    const connected = [...tabs.values()].filter((x) => x.kind === 'ssh' && x.state === 'connected').length;
+    const profTag = activeProfile ? `[Profile: ${activeProfile.name}] · ` : '';
+    if (t && t.kind === 'editor') { $('#statusLeft').textContent = `${profTag}${t.title}${t.dirty ? ' (unsaved changes)' : ''}`; $('#statusRight').textContent = t.editor.stats(); return; }
+    const connected = [...tabs.values()].filter((x) => x.kind === 'term' && x.state === 'connected').length;
     const stateText = { connecting: 'Connecting…', connected: 'Connected', closed: 'Disconnected' };
-    $('#statusLeft').textContent = t ? `${t.sess.username}@${t.sess.host}:${t.sess.port} · ${stateText[t.state]}${t.fp ? ' · ' + t.fp.slice(0, 22) + '…' : ''}` : 'Ready';
+    if (!t) {
+      $('#statusLeft').textContent = `${profTag}Ready`;
+    } else if (t.protocol === 'com') {
+      $('#statusLeft').textContent = `${profTag}COM ${t.sess.serialPath} (${t.sess.baudRate}) · ${stateText[t.state]}`;
+    } else if (t.protocol === 'telnet') {
+      $('#statusLeft').textContent = `${profTag}Telnet ${t.sess.host}:${t.sess.port} · ${stateText[t.state]}`;
+    } else {
+      $('#statusLeft').textContent = `${profTag}${t.sess.username}@${t.sess.host}:${t.sess.port} · ${stateText[t.state]}${t.fp ? ' · ' + t.fp.slice(0, 22) + '…' : ''}`;
+    }
     $('#statusRight').textContent = `${t ? t.term.cols + '×' + t.term.rows + ' · ' : ''}${settings.fontFamily} ${settings.fontSize}px · ${connected} active`;
   }
 
   // ---------------------------------------------------------------- remote file manager (SFTP)
   function toggleFiles(tab) {
-    if (!tab || tab.kind !== 'ssh') return toast('File manager', 'Select an SSH session tab first.');
+    if (!tab || tab.kind !== 'term' || tab.protocol !== 'ssh') return toast('File manager', 'SFTP file manager is only available on SSH session tabs.');
     if (tab.popped) return toast('File manager', 'Dock the session back into a tab to use the file manager.');
     if (!tab.sftp) {
       if (tab.state !== 'connected') return toast('File manager', 'Connect the session first.');
@@ -434,14 +816,14 @@
     const show = tab.sftp.el.hidden;
     if (show && tab.state !== 'connected') return toast('File manager', 'Reconnect the session first.');
     tab.sftp.el.hidden = !show;
-    if (show) tab.sftp.load(tab.sftp.loaded ? '' : '').then(() => {});
+    if (show) tab.sftp.load('');
     requestAnimationFrame(() => { fitActive(); if (!show) tab.term.focus(); });
   }
   api.onSftpProgress((ev) => { const t = tabs.get(ev.id); if (t && t.sftp) t.sftp.onProgress(ev); });
 
   // ---------------------------------------------------------------- PiP (floating session windows)
   async function popOut(tab) {
-    if (!tab || tab.kind !== 'ssh') return toast('Picture-in-picture', 'Select an SSH session tab first.');
+    if (!tab || tab.kind !== 'term') return toast('Picture-in-picture', 'Select a terminal session tab first.');
     if (tab.popped) { api.pip.askDock(tab.id); return; }
     if (tab.state !== 'connected') return toast('Picture-in-picture', 'Connect the session first, then pop it out.');
     const r = await api.pip.open({ id: tab.id, title: tab.title, buffer: tab.serialize.serialize(), cols: tab.term.cols, rows: tab.term.rows });
@@ -481,12 +863,12 @@
     activateTab(id);
   }
   function sendToTerminal(text) {
-    const t = tabs.get(lastSshId);
-    if (!text || !t) return toast('Send to terminal', !text ? 'There is no text to send.' : 'Open an SSH session first.');
+    const t = tabs.get(lastTermId);
+    if (!text || !t) return toast('Send to terminal', !text ? 'There is no text to send.' : 'Open a terminal session first.');
     if (t.state !== 'connected') return toast('Send to terminal', `${t.title} is not connected.`);
     if (t.popped) return toast('Send to terminal', `${t.title} is in a PiP window. Dock it back first.`);
     const lines = text.split('\n').length;
-    if (lines > 1 && !confirm(`Paste ${lines} lines into ${t.title}? They will run as if you typed them.`)) return;
+    if (lines > 2 && !confirm(`Paste ${lines} lines into ${t.title}? They will run as if you typed them.`)) return;
     activateTab(t.id); t.term.paste(text);
   }
 
@@ -580,14 +962,14 @@
   function openAbout() {
     const row = (k, v) => [h('label', {}, k), h('div', {}, v)];
     modal({
-      title: 'About Iqbal Terminal',
+      title: 'About Iqbal Terminal Extended',
       body: h('div', { class: 'form-grid' },
         ...row('Version', info.version),
         ...row('Author', `${info.author} <${info.email}>`),
         ...row('License', `${info.license} — free to use, modify and share`),
         info.repo ? row('Source', String(info.repo).replace(/^git\+/, '')) : [],
         ...row('Built with', `Electron ${info.electron} · Chromium ${info.chrome} · Node ${info.node}`),
-        h('div', { class: 'hint full', style: 'margin-top:6px' }, 'Multi-session SSH terminal with an SFTP file manager, floating PiP windows, PEM / OpenSSH / PPK keys and a built-in rich text editor.'),
+        h('div', { class: 'hint full', style: 'margin-top:6px' }, 'Multi-session SSH, Telnet & COM/Serial terminal with an SFTP file manager, portable AES-256-GCM encrypted .iuk user profiles (SHA-256 & MD5), floating PiP windows, PEM / OpenSSH / PPK keys and a built-in rich text editor.'),
         h('div', { class: 'hint full' }, `Copyright © 2026 ${info.author}. Provided “as is”, without warranty.`)),
       buttons: [{ label: 'OK', kind: 'primary', primary: true }]
     });
@@ -595,17 +977,27 @@
   function importExportMenu(e) {
     const r = e.currentTarget.getBoundingClientRect();
     showCtx(r.left, r.bottom + 4, [
-      { label: 'Import sessions…', action: async () => { const x = await api.sessions.import(); if (x.ok) { await loadSessions(); toast('Imported', `${x.count} session(s) imported. Passwords are never imported or exported.`); } else if (x.message) toast('Import failed', x.message); } },
-      { label: 'Export sessions…', action: async () => { const x = await api.sessions.export(); if (x.ok) toast('Exported', `${x.count} session(s) exported without passwords.`); } }]);
+      { label: 'Export Encrypted Profile (.iuk)…', action: () => openIukModal('export') },
+      { label: 'Import Encrypted Profile (.iuk)…', action: () => openIukModal('import') },
+      '-',
+      { label: 'Import sessions (plain JSON)…', action: async () => { const x = await api.sessions.import(); if (x.ok) { await loadSessions(); toast('Imported', `${x.count} session(s) imported.`); } else if (x.message) toast('Import failed', x.message); } },
+      { label: 'Export sessions (plain JSON)…', action: async () => { const x = await api.sessions.export(); if (x.ok) toast('Exported', `${x.count} session(s) exported without secrets.`); } }]);
   }
 
   // ---------------------------------------------------------------- quick connect
   function quickConnect(text) {
-    const m = /^(?:([^@\s]+)@)?(\[[0-9a-f:]+\]|[^:\s@]+)(?::(\d{1,5}))?$/i.exec(text.trim());
-    if (!m) return toast('Quick connect', 'Use the form user@host or user@host:port.');
+    const raw = text.trim();
+    const telnetMatch = /^telnet:\/\/(\[[0-9a-f:]+\]|[^:\s@]+)(?::(\d{1,5}))?$/i.exec(raw);
+    if (telnetMatch) {
+      const host = telnetMatch[1].replace(/^\[|\]$/g, '');
+      const port = telnetMatch[2] ? +telnetMatch[2] : 23;
+      return openTab({ protocol: 'telnet', name: `Telnet ${host}`, host, port, termType: 'xterm-256color' });
+    }
+    const m = /^(?:([^@\s]+)@)?(\[[0-9a-f:]+\]|[^:\s@]+)(?::(\d{1,5}))?$/i.exec(raw);
+    if (!m) return toast('Quick connect', 'Use user@host[:port] for SSH or telnet://host[:23] for Telnet.');
     const host = m[2].replace(/^\[|\]$/g, '');
     if (!m[1]) return editSession(null, { host, port: m[3] ? +m[3] : 22 });
-    openTab({ name: `${m[1]}@${host}`, host, port: m[3] ? +m[3] : 22, username: m[1], auth: 'password' });
+    openTab({ protocol: 'ssh', name: `${m[1]}@${host}`, host, port: m[3] ? +m[3] : 22, username: m[1], auth: 'password' });
   }
 
   // ---------------------------------------------------------------- shortcuts
@@ -619,6 +1011,7 @@
     if (ctrl && e.shiftKey && e.code === 'KeyP') return consume(() => popOut(tabs.get(activeId)));
     if (ctrl && e.shiftKey && e.code === 'KeyD') return consume(() => toggleFiles(tabs.get(activeId)));
     if (ctrl && e.shiftKey && e.code === 'KeyE') return consume(openEditor);
+    if (ctrl && e.shiftKey && e.code === 'KeyH') return consume(openHistoryModal);
     if (ctrl && (e.code === 'PageDown' || (e.code === 'Tab' && !e.shiftKey))) return consume(() => cycleTab(1));
     if (ctrl && (e.code === 'PageUp' || (e.code === 'Tab' && e.shiftKey))) return consume(() => cycleTab(-1));
     if (e.altKey && !ctrl && /^Digit[1-9]$/.test(e.code)) return consume(() => { const ids = [...tabs.keys()]; const t = ids[+e.code.slice(5) - 1]; if (t) activateTab(t); });
@@ -632,10 +1025,15 @@
   $('#btnNewSession').onclick = () => editSession(null);
   $('#btnNewTab').onclick = () => editSession(null);
   $('#welcomeNew').onclick = () => editSession(null);
+  $('#welcomeIuk').onclick = () => openIukModal('export');
   $('#welcomeSettings').onclick = openSettings;
   $('#btnSettings').onclick = openSettings;
   $('#btnAbout').onclick = openAbout;
   $('#btnImportExport').onclick = importExportMenu;
+  $('#btnProfiles').onclick = openProfilesModal;
+  $('#profileSelect').addEventListener('change', (e) => switchProfile(e.target.value));
+  $('#btnIuk').onclick = () => openIukModal('export');
+  $('#btnHistory').onclick = openHistoryModal;
   $('#btnFontPlus').onclick = () => zoomActive(1);
   $('#btnFontMinus').onclick = () => zoomActive(-1);
   $('#btnPip').onclick = () => popOut(tabs.get(activeId));
@@ -667,6 +1065,7 @@
     [settings, info] = await Promise.all([api.settings.get(), api.info()]);
     $('#sidebar').style.width = settings.sidebarWidth + 'px';
     if (!settings.sidebarOpen) { $('#sidebar').classList.add('hidden'); $('#splitter').classList.add('hidden'); }
+    await loadProfiles();
     await applySettings();
     await loadSessions();
     renderTabs(); updateStatus();

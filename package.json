@@ -1,7 +1,7 @@
 {
-  "name": "iqbal-terminal",
-  "version": "2.0.0",
-  "description": "Iqbal Terminal - multi-session SSH terminal with SFTP file manager, PiP windows, PEM/PPK keys, themes and a rich text editor",
+  "name": "iqbal-terminal-extended",
+  "version": "2.1.0",
+  "description": "Iqbal Terminal Extended - multi-session SSH, Telnet & COM/Serial terminal with SFTP file manager, User Profiles, encrypted .iuk export/import (SHA-256 & MD5), PiP windows, themes and a rich text editor",
   "main": "main.js",
   "author": {
     "name": "Iqbal Uddin Khan",
@@ -31,6 +31,7 @@
     "dompurify": "^3.4.17",
     "hash-wasm": "^4.13.0",
     "marked": "^18.2.0",
+    "serialport": "^13.0.0",
     "ssh2": "^1.17.0",
     "turndown": "^7.2.5"
   },
@@ -39,9 +40,9 @@
     "electron-builder": "^26.0.0"
   },
   "build": {
-    "appId": "pk.edu.hamdard.iqbal.terminal",
-    "productName": "Iqbal Terminal",
-    "copyright": "Copyright \u00a9 2026 Iqbal Uddin Khan",
+    "appId": "pk.edu.hamdard.iqbal.terminal.extended",
+    "productName": "Iqbal Terminal Extended",
+    "copyright": "Copyright © 2026 Iqbal Uddin Khan",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -58,7 +59,7 @@
       "!node_modules/**/{test,tests,docs,example,examples}/**"
     ],
     "asar": true,
-    "npmRebuild": false,
+    "npmRebuild": true,
     "compression": "normal",
     "linux": {
       "target": [
@@ -69,21 +70,21 @@
       ],
       "icon": "build/icon.png",
       "category": "System;TerminalEmulator;Network;",
-      "synopsis": "SSH terminal with SFTP file manager, PiP windows and text editor",
-      "description": "SSH terminal emulator with multiple sessions, an SFTP file manager (upload and download files or folders), floating picture-in-picture windows, PEM/OpenSSH/PPK keys, themes, system tray and a built-in rich text editor.",
+      "synopsis": "SSH, Telnet & COM terminal with SFTP file manager, User Profiles, PiP windows and text editor",
+      "description": "Multi-session SSH, Telnet and COM/Serial terminal emulator with an SFTP file manager, encrypted .iuk user profile backup/restore, floating picture-in-picture windows, PEM/OpenSSH/PPK keys, themes, system tray and a built-in rich text editor.",
       "maintainer": "Iqbal Uddin Khan <iqbalsound@yahoo.com>",
       "vendor": "Iqbal Uddin Khan",
-      "executableName": "iqbal-terminal",
+      "executableName": "iqbal-terminal-extended",
       "desktop": {
         "entry": {
-          "Keywords": "ssh;terminal;putty;mobaxterm;remote;",
-          "StartupWMClass": "iqbal-terminal"
+          "Keywords": "ssh;telnet;serial;com;terminal;putty;mobaxterm;remote;",
+          "StartupWMClass": "iqbal-terminal-extended"
         }
       },
       "syncDesktopName": true
     },
     "deb": {
-      "packageName": "iqbal-terminal",
+      "packageName": "iqbal-terminal-extended",
       "depends": [
         "libgtk-3-0",
         "libnotify4",
@@ -101,11 +102,11 @@
       ],
       "fpm": [
         "--license=MIT",
-        "build/linux/pk.edu.hamdard.iqbal.terminal.metainfo.xml=/usr/share/metainfo/pk.edu.hamdard.iqbal.terminal.metainfo.xml"
+        "build/linux/pk.edu.hamdard.iqbal.terminal.metainfo.xml=/usr/share/metainfo/pk.edu.hamdard.iqbal.terminal.extended.metainfo.xml"
       ]
     },
     "rpm": {
-      "packageName": "iqbal-terminal",
+      "packageName": "iqbal-terminal-extended",
       "depends": [
         "gtk3",
         "libnotify",
@@ -119,7 +120,7 @@
       ],
       "fpm": [
         "--license=MIT",
-        "build/linux/pk.edu.hamdard.iqbal.terminal.metainfo.xml=/usr/share/metainfo/pk.edu.hamdard.iqbal.terminal.metainfo.xml"
+        "build/linux/pk.edu.hamdard.iqbal.terminal.metainfo.xml=/usr/share/metainfo/pk.edu.hamdard.iqbal.terminal.extended.metainfo.xml"
       ]
     },
     "win": {
@@ -132,7 +133,7 @@
         }
       ],
       "icon": "build/icon.png",
-      "legalTrademarks": "Iqbal Terminal"
+      "legalTrademarks": "Iqbal Terminal Extended"
     },
     "nsis": {
       "oneClick": false,
@@ -140,13 +141,13 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Iqbal Terminal",
-      "artifactName": "Iqbal-Terminal-Setup-${version}.${ext}",
+      "shortcutName": "Iqbal Terminal Extended",
+      "artifactName": "Iqbal-Terminal-Extended-Setup-${version}.${ext}",
       "license": "build/license.txt"
     },
-    "artifactName": "iqbal-terminal-${version}.${arch}.${ext}",
+    "artifactName": "iqbal-terminal-extended-${version}.${arch}.${ext}",
     "pacman": {
-      "packageName": "iqbal-terminal",
+      "packageName": "iqbal-terminal-extended",
       "depends": [
         "gtk3",
         "nss",
@@ -160,14 +161,14 @@
       ],
       "fpm": [
         "--license=MIT",
-        "build/linux/pk.edu.hamdard.iqbal.terminal.metainfo.xml=/usr/share/metainfo/pk.edu.hamdard.iqbal.terminal.metainfo.xml"
+        "build/linux/pk.edu.hamdard.iqbal.terminal.metainfo.xml=/usr/share/metainfo/pk.edu.hamdard.iqbal.terminal.extended.metainfo.xml"
       ]
     },
     "appImage": {
-      "artifactName": "iqbal-terminal-${version}-${arch}.AppImage"
+      "artifactName": "iqbal-terminal-extended-${version}-${arch}.AppImage"
     },
     "snap": {
-      "summary": "SSH terminal with SFTP file manager and PiP windows",
+      "summary": "SSH, Telnet & COM terminal with SFTP file manager and PiP windows",
       "grade": "stable",
       "confinement": "strict",
       "plugs": [
@@ -199,10 +200,10 @@
       ]
     }
   },
-  "desktopName": "iqbal-terminal.desktop",
-  "homepage": "https://github.com/iqbalsound/iqbal-terminal",
+  "desktopName": "iqbal-terminal-extended.desktop",
+  "homepage": "https://github.com/iqbalsound/iqbal-terminal-extended",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/iqbalsound/iqbal-terminal.git"
+    "url": "git+https://github.com/iqbalsound/iqbal-terminal-extended.git"
   }
 }

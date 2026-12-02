@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>pk.edu.hamdard.iqbal.terminal</id>
-  <name>Iqbal Terminal</name>
+  <id>pk.edu.hamdard.iqbal.terminal.extended</id>
+  <name>Iqbal Terminal Extended</name>
   <summary>SSH terminal with SFTP file manager, floating windows and a text editor</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>

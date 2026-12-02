@@ -15,11 +15,14 @@ button, input, select { font: inherit; color: inherit; }
 kbd { background: var(--bg3); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; font: 11px/1.6 var(--font-ui); }
 #app { display: flex; height: 100%; }
 
-/* sidebar */
+/* sidebar & profiles */
 #sidebar { width: 270px; min-width: 180px; max-width: 520px; background: var(--bg2); border-right: 1px solid var(--border); display: flex; flex-direction: column; }
 #sidebar.hidden, #splitter.hidden { display: none; }
 .side-head { display: flex; align-items: center; gap: 4px; padding: 8px 8px 4px 12px; }
 .side-title { flex: 1; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; font-size: 11px; color: var(--muted); }
+.profile-bar { display: flex; align-items: center; gap: 6px; padding: 4px 10px; }
+.profile-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--accent); }
+#profileSelect { flex: 1; padding: 4px 7px; font-size: 12px; }
 #sessionFilter, .side-foot input { margin: 4px 10px; width: calc(100% - 20px); }
 input[type=text], input[type=search], input[type=password], input[type=number], select {
   background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; outline: none; min-width: 0;
@@ -32,8 +35,11 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 2px c
 .session:hover { background: var(--hover); }
 .session .ico { width: 22px; text-align: center; color: var(--muted); font-size: 14px; }
 .session .meta { flex: 1; min-width: 0; }
-.session .name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.session .name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 5px; }
 .session .sub { color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.proto-tag { font-size: 10px; font-weight: 700; padding: 0 5px; border-radius: 4px; background: var(--bg3); border: 1px solid var(--border); color: var(--muted); text-transform: uppercase; flex: none; }
+.proto-tag.telnet { color: var(--warn); }
+.proto-tag.com { color: var(--ok); }
 .session .edit { opacity: 0; }
 .session:hover .edit { opacity: 1; }
 .empty-list { color: var(--muted); padding: 14px 10px; font-size: 12.5px; }
@@ -45,10 +51,10 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 2px c
 #main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #topbar { display: flex; align-items: center; gap: 2px; background: var(--bg2); border-bottom: 1px solid var(--border); padding: 4px 6px 0 6px; min-height: 40px; }
 .spacer { flex: 1; }
-.icon-btn { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 4px 9px; cursor: pointer; color: var(--muted); line-height: 1.2; }
+.icon-btn { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 4px 8px; cursor: pointer; color: var(--muted); line-height: 1.2; white-space: nowrap; }
 .icon-btn:hover { background: var(--hover); color: var(--text); }
 .font-label { color: var(--muted); font-size: 12px; min-width: 22px; text-align: center; }
-#tabs { display: flex; align-items: flex-end; gap: 2px; overflow-x: auto; max-width: calc(100% - 330px); scrollbar-width: none; }
+#tabs { display: flex; align-items: flex-end; gap: 2px; overflow-x: auto; max-width: calc(100% - 430px); scrollbar-width: none; }
 #tabs::-webkit-scrollbar { display: none; }
 .tab { display: flex; align-items: center; gap: 7px; padding: 7px 8px 7px 12px; border-radius: 8px 8px 0 0; background: transparent; border: 1px solid transparent; border-bottom: none; cursor: default; max-width: 220px; min-width: 110px; user-select: none; color: var(--muted); }
 .tab:hover { background: var(--hover); }
@@ -72,32 +78,40 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 2px c
 /* welcome */
 #welcome { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--bg); overflow: auto; }
 #welcome.hidden { display: none; }
-.welcome-card { text-align: center; max-width: 560px; padding: 24px; }
+.welcome-card { text-align: center; max-width: 620px; padding: 24px; }
 .logo { display: inline-flex; width: 76px; height: 76px; border-radius: 18px; align-items: center; justify-content: center; font: 700 30px/1 "JetBrains Mono", monospace; color: #7ee787; background: linear-gradient(145deg, #1b2330, #0b0f14); border: 1px solid var(--border); box-shadow: 0 10px 30px var(--shadow); }
 .welcome-card h1 { margin: 14px 0 2px; font-size: 26px; } .welcome-card p { color: var(--muted); margin: 0 0 18px; }
-.welcome-actions { display: flex; gap: 8px; justify-content: center; margin-bottom: 20px; }
+.welcome-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-bottom: 20px; }
 .tips { list-style: none; padding: 0; margin: 0; color: var(--muted); line-height: 2; font-size: 12.5px; }
 
-/* buttons, modals */
+/* buttons, modals, checksum & history boxes */
 .btn { background: var(--bg3); border: 1px solid var(--border); border-radius: 6px; padding: 6px 14px; cursor: pointer; }
 .btn:hover { background: var(--hover); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); } .btn.primary:hover { filter: brightness(1.1); }
 .btn.danger { color: var(--danger); }
 #modalRoot .backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 16px; }
 .modal { background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius); width: min(560px, 100%); max-height: 100%; display: flex; flex-direction: column; box-shadow: 0 18px 60px var(--shadow); }
-.modal.wide { width: min(640px, 100%); }
+.modal.wide { width: min(680px, 100%); }
 .modal header { padding: 14px 18px 8px; font-size: 15px; font-weight: 600; }
 .modal .body { padding: 6px 18px 12px; overflow-y: auto; }
 .modal footer { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 18px 14px; border-top: 1px solid var(--border); }
 .modal footer .left { margin-right: auto; }
-.form-grid { display: grid; grid-template-columns: 150px 1fr; gap: 9px 12px; align-items: center; }
+.form-grid { display: grid; grid-template-columns: 155px 1fr; gap: 9px 12px; align-items: center; }
 .form-grid label { color: var(--muted); }
-.form-grid .row { display: flex; gap: 6px; align-items: center; } .form-grid .row > input { flex: 1; }
+.form-grid .row { display: flex; gap: 6px; align-items: center; } .form-grid .row > input, .form-grid .row > select { flex: 1; }
 .form-grid .full { grid-column: 1 / -1; }
 .section { grid-column: 1 / -1; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 .section:first-child { border-top: none; margin-top: 0; }
 .hint { color: var(--muted); font-size: 12px; } .err { color: var(--danger); font-size: 12.5px; }
 .check { display: flex; gap: 8px; align-items: center; }
+.hash-box { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; margin-top: 10px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+.hash-row { display: flex; gap: 6px; align-items: center; }
+.hash-row input { flex: 1; font-family: "JetBrains Mono", monospace; font-size: 11.5px; }
+.hist-list { max-height: 360px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); margin-top: 8px; }
+.hist-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); font-size: 12px; }
+.hist-row:last-child { border-bottom: none; }
+.hist-cmd { flex: 1; font-family: "JetBrains Mono", monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hist-meta { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .ctx { position: fixed; z-index: 200; background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 4px; min-width: 190px; box-shadow: 0 10px 30px var(--shadow); }
 .ctx[hidden] { display: none; }
 .ctx div { padding: 6px 12px; border-radius: 5px; cursor: default; display: flex; justify-content: space-between; gap: 18px; }
