@@ -182,8 +182,10 @@
         "ssh-keys",
         "removable-media",
         "password-manager-service",
-        "network",
         "raw-usb"
+      ],
+      "executableArgs": [
+        "--ozone-platform=x11"
       ]
     },
     "flatpak": {
