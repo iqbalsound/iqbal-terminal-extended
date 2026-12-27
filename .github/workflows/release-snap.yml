@@ -1,5 +1,5 @@
 # Builds the Snap and uploads it to the Snap Store (stable channel). Needs a Snap Store account.
-# NOT TESTED by the author: first run on a throw-away tag. See docs/RELEASING.md.
+# Requires repository secret SNAPCRAFT_STORE_CREDENTIALS (snapcraft export-login).
 name: Publish Snap
 on:
   push:

@@ -15,12 +15,12 @@ Then change `homepage` in `package.json` to your repository URL and commit.
 
 ## 2. Cut a release
 ```bash
-# 1. set "version" in package.json (already 2.0.0), commit
-git commit -am "Release 2.0.0"
+# 1. set "version" in package.json (already 2.1.1), commit
+git commit -am "Release 2.1.1"
 # 2. tag and push (both over SSH)
-git tag -a v2.0.0 -m "Iqbal Terminal 2.0.0"
+git tag -a v2.1.1 -m "Iqbal Terminal 2.1.1"
 git push origin main
-git push origin v2.0.0
+git push origin v2.1.1
 ```
 The tag starts the workflows in `.github/workflows/` (Windows and Linux). The APT, Snap and Flatpak workflows are parked in
 `.github/workflows-optional/` because they need secrets; move one into `.github/workflows/` (`git mv`) once its setup below is done.
@@ -28,10 +28,10 @@ Watch runs in the repository's **Actions** tab.
 
 | Workflow | Produces | Needs |
 |---|---|---|
-| `release-windows.yml` | `Iqbal-Terminal-Setup-2.0.0.exe` attached to the Release | nothing (optional signing secrets) |
+| `release-windows.yml` | `Iqbal-Terminal-Setup-2.1.1.exe` attached to the Release | nothing (optional signing secrets) |
 | `release-linux.yml` | `.deb`, `.rpm`, `.pacman`, `.AppImage` attached to the Release | nothing |
 | `release-apt.yml` | Signed APT repository on the `gh-pages` branch | GPG key + 3 secrets (section 4) |
-| `release-snap.yml` | Snap uploaded to the Snap Store | Snap Store account + 1 secret (section 5) |
+| `release-snap.yml` (enabled) | Snap uploaded to the Snap Store | Snap Store account + 1 secret (section 5) |
 | `release-flatpak.yml` | `.flatpak` bundle attached to the Release | nothing (not tested, section 6) |
 
 Only want the Windows EXE? Delete the other workflow files, or run `release-windows.yml` by hand from the Actions tab.
@@ -58,7 +58,7 @@ gpg --armor --export-secret-keys <KEYID>               # copy the whole block
 Add repository secrets: `APT_GPG_PRIVATE_KEY` (that block), `APT_GPG_PASSPHRASE`, `APT_GPG_KEY_ID`.
 Enable GitHub Pages for the `gh-pages` branch (Settings > Pages) after the first run, or host the folder yourself over SSH:
 ```bash
-scripts/make-apt-repo.sh apt-site dist/iqbal-terminal-2.0.0.amd64.deb <KEYID>
+scripts/make-apt-repo.sh apt-site dist/iqbal-terminal-2.1.1.amd64.deb <KEYID>
 rsync -avz apt-site/ you@your-server:/var/www/apt/
 ```
 Users install with:
@@ -74,16 +74,16 @@ This is a **third-party repository** (like Google Chrome's), not the official De
 ```bash
 sudo snap install snapcraft --classic
 snapcraft login
-snapcraft register iqbal-terminal            # the name must be free; pick another if taken
-snapcraft export-login --snaps iqbal-terminal --channels stable --acls package_access,package_push,package_release credentials.txt
+snapcraft register iqbal-terminal-extended            # the name must be free; pick another if taken
+snapcraft export-login --snaps iqbal-terminal-extended --channels stable --acls package_access,package_push,package_release credentials.txt
 ```
 Put the contents of `credentials.txt` in repository secret `SNAPCRAFT_STORE_CREDENTIALS`, then push a tag.
-The snap is *strictly confined*. After install users run `snap connect iqbal-terminal:ssh-keys` so the app can read `~/.ssh`.
+The snap is *strictly confined*. After install users run `snap connect iqbal-terminal-extended:ssh-keys` so the app can read `~/.ssh`.
 Without that, or if you want unrestricted file transfers, request **classic** confinement on forum.snapcraft.io (manual review).
 Test locally first: `npm run dist:snap`, then `sudo snap install --dangerous dist/*.snap`.
 
 ## 6. Flatpak
-`release-flatpak.yml` builds an installable bundle (`flatpak install --user iqbal-terminal-2.0.0.flatpak`).
+`release-flatpak.yml` builds an installable bundle (`flatpak install --user iqbal-terminal-2.1.1.flatpak`).
 **Flathub** (the public store) is a separate process: fork `github.com/flathub/flathub`, add a manifest and open a pull request;
 reviewers must approve. Before submitting you must (a) use an app ID tied to a domain or GitHub account you control
 (for example `io.github.iqbalsound.IqbalTerminal`; change `appId` in `package.json`), (b) make the build run from source

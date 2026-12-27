@@ -1,6 +1,6 @@
 {
   "name": "iqbal-terminal-extended",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Iqbal Terminal Extended - multi-session SSH, Telnet & COM/Serial terminal with SFTP file manager, User Profiles, encrypted .iuk export/import (SHA-256 & MD5), PiP windows, themes and a rich text editor",
   "main": "main.js",
   "author": {
@@ -68,7 +68,7 @@
       "!node_modules/**/{test,tests,docs,example,examples}/**"
     ],
     "asar": true,
-    "npmRebuild": true,
+    "npmRebuild": false,
     "compression": "normal",
     "linux": {
       "target": [
@@ -182,7 +182,8 @@
         "ssh-keys",
         "removable-media",
         "password-manager-service",
-        "network"
+        "network",
+        "raw-usb"
       ]
     },
     "flatpak": {
@@ -211,5 +212,8 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/iqbalsound/iqbal-terminal-extended.git"
+  },
+  "engines": {
+    "node": ">=22.12"
   }
 }

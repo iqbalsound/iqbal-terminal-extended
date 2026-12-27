@@ -2,7 +2,7 @@
 
 A multi-session SSH terminal (PuTTY / MobaXterm style) with an SFTP file manager, floating picture-in-picture windows and a built-in rich text editor.
 
-**Author:** Iqbal Uddin Khan <iqbalsound@yahoo.com> · **License:** MIT · **Version:** 2.0.0
+**Author:** Iqbal Uddin Khan <iqbalsound@yahoo.com> · **License:** MIT · **Version:** 2.1.1
 
 ## Features
 - Multiple SSH tabs, saved sessions with groups, import/export (passwords are never exported), quick connect `user@host:port`
@@ -20,11 +20,21 @@ A multi-session SSH terminal (PuTTY / MobaXterm style) with an SFTP file manager
 ## Install
 | Platform | Package |
 |---|---|
-| Debian, Ubuntu, Kubuntu, Mint | `sudo apt install ./iqbal-terminal-2.0.0.amd64.deb` (or the APT repository in docs/RELEASING.md) |
-| Fedora, RHEL, openSUSE | `sudo dnf install ./iqbal-terminal-2.0.0.x86_64.rpm` |
-| Arch, Manjaro, EndeavourOS (pacman) | `sudo pacman -U ./iqbal-terminal-2.0.0.x64.pacman` |
-| Any Linux | `chmod +x iqbal-terminal-2.0.0-x86_64.AppImage && ./iqbal-terminal-2.0.0-x86_64.AppImage` |
-| Windows 10/11 | run `Iqbal-Terminal-Setup-2.0.0.exe` (unsigned: SmartScreen > More info > Run anyway) |
+| Debian, Ubuntu, Kubuntu, Mint | `sudo apt install ./iqbal-terminal-extended-2.1.1.amd64.deb` (or the APT repository in docs/RELEASING.md) |
+| Fedora, RHEL, openSUSE | `sudo dnf install ./iqbal-terminal-extended-2.1.1.x86_64.rpm` |
+| Arch, Manjaro, EndeavourOS (pacman) | `sudo pacman -U ./iqbal-terminal-extended-2.1.1.x64.pacman` |
+| Any Linux | `chmod +x iqbal-terminal-extended-2.1.1-x86_64.AppImage && ./iqbal-terminal-extended-2.1.1-x86_64.AppImage` |
+| Windows 10/11 | run `Iqbal-Terminal-Extended-Setup-2.1.1.exe` (unsigned: SmartScreen > More info > Run anyway) |
+
+## Kubuntu notes
+- Install from the folder holding the file, keeping the `./`: `sudo apt install ./iqbal-terminal-extended-2.1.1.amd64.deb`
+- AppImage needs FUSE 2: `sudo apt install libfuse2t64`
+- COM/serial access: `sudo usermod -aG dialout $USER`, then log out and in
+- Snap: `sudo snap install iqbal-terminal-extended`, then
+  `sudo snap connect iqbal-terminal-extended:ssh-keys` (keys in `~/.ssh`),
+  `sudo snap connect iqbal-terminal-extended:raw-usb` (USB serial adapters),
+  `sudo snap connect iqbal-terminal-extended:password-manager-service` (saved passwords)
+- Building from source needs Node.js 22.12 or newer
 
 ## Build from source
 ```bash
